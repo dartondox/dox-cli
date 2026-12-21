@@ -398,11 +398,24 @@ class CommandRegistry {
     CommandDefinition(
       command: 'openapi:generate',
       helpInfo: 'openapi:generate [dir]',
-      description: 'Write openapi.json and openapi.yaml (runs bin/openapi.dart, default dir storage/openapi)',
+      description:
+          'Write openapi.json and openapi.yaml (default dir storage/openapi)',
       category: CommandCategory.generation,
       maxArgs: 1,
       function: (args) async {
         await openApiGenerate(args);
+      },
+    ),
+
+    CommandDefinition(
+      command: 'client:generate',
+      helpInfo: 'client:generate <file>',
+      description: 'Write a typed API client for Flutter (.dart file) or TypeScript (.ts file)',
+      category: CommandCategory.generation,
+      minArgs: 1,
+      maxArgs: 1,
+      function: (args) async {
+        await clientGenerate(args);
       },
     ),
 
