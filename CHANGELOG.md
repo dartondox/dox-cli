@@ -1,3 +1,15 @@
+## Unreleased
+
+- New: `dox serve` shows a saved change with no restart of the server. The new code starts next to the old code, on the same port. Then the old code completes its open requests and stops. It closes a request or a stream that is open for more than 3 seconds. If the new code does not compile or does not start, the old code continues to run. This needs dox_core 3.3.0 or later. With an older dox_core, `dox serve` operates as before.
+- A change in `bin/` or `db/`, or a new package, restarts the server. An app that opens its own port also restarts at each change. Windows always uses a restart.
+- Data in memory, such as a `memory` cache or a static variable, starts empty after each change.
+- Changed: with dox_core 3.3.0 or later, `dox serve` uses one isolate if your app does not set a number. To use more, set `totalIsolate` in `AppConfig`. In the starter app, set `APP_TOTAL_ISOLATE`.
+- Changed: with dox_core 3.3.0 or later, `Platform.script` is a file in `.dart_tool/dox/` during `dox serve`. To find a file of your project, use `Directory.current`.
+- If the new code calls `exit()`, the server stops. The next save starts it again.
+- For a few seconds after a change, a scheduler or a queue worker of the old code can continue to run.
+- Fix: a file that you replaced with an older file did not change the server. Now `dox serve` gives such a file the current date.
+- New: when the server stops because of an error after a change, `dox serve` tells you.
+
 ## 3.2.5
 
 - Fix: a syntax error stopped the server of `dox serve`. The server stayed down until you corrected the error. Now `dox serve` makes sure that the new code compiles before it stops the old server. If the code does not compile, the old server continues to run and `dox serve` shows the first error.
