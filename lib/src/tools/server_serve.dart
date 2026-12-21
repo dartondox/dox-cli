@@ -144,6 +144,7 @@ Future<void> serverServe({
 
   Future<Process> start({Completer<void>? ready}) async {
     vmService = null;
+    compileError = null;
     generated = readGeneratedFiles(root);
     Process started = await _startServer(
       ready: ready,
@@ -179,17 +180,21 @@ Future<void> serverServe({
     changed.removeAll(files);
     if (uri != null) {
       Stopwatch watch = Stopwatch()..start();
+      // a build can end during the reload: the reload still saw old files
+      bool wasBuilt = built;
       ReloadResult result = await reloadServer(uri);
       String? error = result.compileError;
       if (error != null) {
         // keep the files: the next save or build tries again
         changed.addAll(files);
-        if (withBuilder && !built) {
+        if (withBuilder && !wasBuilt) {
           // the error may only say that the generated files are old. The
           // end of the build tries again, or this timer when no build comes.
           if (!building) {
             timer?.cancel();
-            timer = Timer(_buildStartWait, () {
+            timer = Timer(built ? _debounce : _buildStartWait, () {
+              // a build that runs now tries again when it ends
+              if (building) return;
               built = true;
               retry();
             });
@@ -200,7 +205,7 @@ Future<void> serverServe({
           print(
             '\x1B[33m[Dox] The new code does not compile yet, the old server '
             'keeps running.\x1B[0m'
-            '${isMissingGenerated(error) ? '' : '\n$error'}',
+            '${withBuilder && isMissingGenerated(error) ? '' : '\n$error'}',
           );
         }
         compileError = error;
@@ -269,7 +274,11 @@ Future<void> serverServe({
     print("\x1B[34m[Dox] File changed: ${path.basename(event.path)}\x1B[0m");
     String file = path.relative(event.path, from: root);
     changed.add(file);
-    if (!isGeneratedFile(file)) built = false;
+    if (!isGeneratedFile(file)) {
+      built = false;
+      // show the error again after each save, also when it is the same
+      compileError = null;
+    }
     Duration? wait = waitAfterChange(
       changed,
       reload: shouldHotReload(
@@ -302,8 +311,8 @@ Future<void> serverServe({
       },
       onBuild: (bool started) {
         setBuilding(started);
+        built = !started;
         if (started) return;
-        built = true;
         // only when a file changed, eg. the first build wrote new files.
         // The file events of the build can come a bit late (macOS), so wait
         // a little longer: they then join this restart.
