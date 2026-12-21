@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dox/src/tools/build_tracker.dart';
 import 'package:dox/src/tools/live_reload.dart';
 import 'package:path/path.dart' as path;
 import 'package:vm_service/utils.dart';
@@ -140,8 +141,8 @@ Future<void> serverServe({
   // the generated files that the running server started with
   Map<String, String> generated = <String, String>{};
   String? compileError;
-  // a build ended after the last save, so the generated files are not old
-  bool built = false;
+  // the saves that a build has seen, so their generated files are not old
+  BuildTracker builds = BuildTracker(root);
   // the last build failed, and build_runner printed why
   bool buildFailed = false;
   Timer? timer;
@@ -155,10 +156,7 @@ Future<void> serverServe({
 
   // the build must write the generated part of these files first
   bool needsBuild(Iterable<String> files) {
-    return live &&
-        withBuilder &&
-        !built &&
-        files.any((String file) => hasGeneratedPart(file, root));
+    return live && withBuilder && files.any(builds.isOld);
   }
 
   Future<Process> start({Completer<void>? ready}) async {
@@ -181,6 +179,15 @@ Future<void> serverServe({
 
   late void Function() retry;
 
+  void restartAfter(Duration wait) {
+    timer?.cancel();
+    timer = Timer(wait, () {
+      // no build started in that time
+      if (wait == _buildStartWait && !building) builds.noBuild();
+      retry();
+    });
+  }
+
   // reloads or restarts the server for the changed files
   Future<void> apply() async {
     if (_stopping) return;
@@ -201,13 +208,19 @@ Future<void> serverServe({
         );
     // the restart comes when the build ends. A hot reload does not wait:
     // it runs now, and the generated files of the build come after it.
-    if (building && (!reload || needsBuild(files))) return;
+    if (building && !reload) return;
+    // The build that comes ends with another run of this. A file that was
+    // saved during a build needs one more build.
+    if (needsBuild(files)) {
+      if (!building) restartAfter(_buildStartWait);
+      return;
+    }
     changed.removeAll(files);
     Map<String, String> loaded = readGeneratedFiles(root);
     if (uri != null) {
       Stopwatch watch = Stopwatch()..start();
       // a build can end during the reload: the reload still saw old files
-      bool wasBuilt = built;
+      bool wasBuilt = builds.upToDate;
       ReloadResult result = liveEntry == null
           ? await reloadServer(uri)
           : await reloadLive(
@@ -215,7 +228,13 @@ Future<void> serverServe({
               LiveCompiler(_compilerInfoFile, root),
               liveEntry,
               start: reload,
+              isOld: () => withBuilder && builds.anyOld(loaded.keys),
             );
+      if (result.isOld) {
+        changed.addAll(files);
+        if (!building) restartAfter(_buildStartWait);
+        return;
+      }
       String? error = result.compileError ?? result.startError;
       if (error != null) {
         // keep the files: the next save or build tries again
@@ -224,13 +243,7 @@ Future<void> serverServe({
           // the error may only say that the generated files are old. The
           // end of the build tries again, or this timer when no build comes.
           if (!building) {
-            timer?.cancel();
-            timer = Timer(built ? _debounce : _buildStartWait, () {
-              // a build that runs now tries again when it ends
-              if (building) return;
-              built = true;
-              retry();
-            });
+            restartAfter(builds.upToDate ? _debounce : _buildStartWait);
           }
           return;
         }
@@ -295,11 +308,6 @@ Future<void> serverServe({
   SerialRunner runner = SerialRunner(apply);
   retry = runner.run;
 
-  void restartAfter(Duration wait) {
-    timer?.cancel();
-    timer = Timer(wait, runner.run);
-  }
-
   void setBuilding(bool value) {
     building = value;
     buildTimeout?.cancel();
@@ -313,6 +321,7 @@ Future<void> serverServe({
         '${_buildTimeout.inSeconds}s, dox does not wait for it..\x1B[0m',
       );
       building = false;
+      builds.noBuild();
       if (changed.isNotEmpty) restartAfter(_debounce);
     });
   }
@@ -329,7 +338,7 @@ Future<void> serverServe({
     String file = path.relative(event.path, from: root);
     changed.add(file);
     if (!isGeneratedFile(file)) {
-      built = false;
+      builds.saved(file);
       // show the error again after each save, also when it is the same
       compileError = null;
     }
@@ -346,7 +355,7 @@ Future<void> serverServe({
       live: live,
       building: building,
       // after a build only its generated files come, no other build
-      withBuilder: withBuilder && !built,
+      withBuilder: withBuilder && !builds.upToDate,
     );
     // null: the build that runs now restarts the server when it ends
     if (wait != null) restartAfter(wait);
@@ -360,6 +369,7 @@ Future<void> serverServe({
   if (_stopping) return;
   // the first build has no "Starting build" line
   setBuilding(true);
+  builds.started();
   Process builder;
   try {
     builder = await watchBuilder(
@@ -371,8 +381,11 @@ Future<void> serverServe({
       onBuild: (bool started) {
         if (started) buildFailed = false;
         setBuilding(started);
-        built = !started;
-        if (started) return;
+        if (started) {
+          builds.started();
+          return;
+        }
+        builds.ended();
         // The file events of the build can come a bit late (macOS). So look
         // at the files now: a late event is then no change any more.
         changed.addAll(changedGenerated(root, generated));
@@ -459,14 +472,6 @@ bool needsRestart(String file) {
   return <String>['bin', 'db'].contains(path.split(file).first);
 }
 
-/// True when build_runner writes a part of [file], like `user.model.g.dart`
-/// for `user.model.dart`.
-bool hasGeneratedPart(String file, String root) {
-  return !isGeneratedFile(file) &&
-      File(path.join(root, '${path.withoutExtension(file)}.g.dart'))
-          .existsSync();
-}
-
 /// How long dox waits after a file change before it reloads or restarts.
 /// [changed] are all files changed since the last reload or restart, and
 /// [reload] is [shouldHotReload] for them. Returns null when a build runs
@@ -508,9 +513,22 @@ class ReloadResult {
     this.compileError,
     this.startError,
     this._oldStopped,
-  ]);
+  ]) : isOld = false;
+
+  /// The new code and its generated files are from different saves, so
+  /// nothing started.
+  const ReloadResult.old()
+    : success = false,
+      isOld = true,
+      compileError = null,
+      startError = null,
+      _oldStopped = null;
 
   final bool success;
+
+  /// [LiveReload] only: a file was saved after the build that wrote its
+  /// generated part. The next build must end first.
+  final bool isOld;
 
   /// The compiler message when the new code does not compile. The server
   /// then still runs the old code.
@@ -614,12 +632,14 @@ Future<ReloadResult> reloadServer(String uri) async {
 
 /// Compiles [entry] with the [compiler] and starts it in the server behind
 /// the VM service [uri], see [LiveReload]. Without [start] it is only a
-/// check that the code compiles.
+/// check that the code compiles. [isOld] runs after the compiler has read
+/// the files: true when they are newer than their generated files.
 Future<ReloadResult> reloadLive(
   String uri,
   LiveCompiler compiler,
   String entry, {
   bool start = true,
+  bool Function()? isOld,
 }) async {
   File kernel = File('${compiler.infoFile}.dill');
   // it connects while the compiler works
@@ -627,6 +647,7 @@ Future<ReloadResult> reloadLive(
   Future<bool>? oldStopped;
   try {
     String? output = await compiler.compile(entry, kernel);
+    if (isOld?.call() ?? false) return const ReloadResult.old();
     if (output != null) {
       return ReloadResult(false, compileErrorOf(output) ?? output);
     }
