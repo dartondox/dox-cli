@@ -1,4 +1,4 @@
-## Unreleased
+## 3.2.5
 
 - Fix: a syntax error stopped the server of `dox serve`. The server stayed down until you corrected the error. Now `dox serve` makes sure that the new code compiles before it stops the old server. If the code does not compile, the old server continues to run and `dox serve` shows the first error.
 - Fix: after a change to a DTO, `dox serve` could start the server with old generated files. Now `dox serve` waits for the end of the build.
