@@ -116,14 +116,17 @@ Future<void> _stopStaleCompilers() async {
 /// With [hotReload], a change in `lib/app/` only reloads the changed code in
 /// the running server (Dart VM hot reload), with no restart. Other files,
 /// like routes, providers and config, run only at start, so they still
-/// restart the server. A failed reload also restarts the server.
+/// restart the server. A reload that the VM can not do also restarts it.
+///
+/// Code that does not compile never stops a running server: dox asks the
+/// VM to reload first, also before a restart. The old server keeps running
+/// until the next save or build gives code that compiles.
 Future<void> serverServe({
   bool withBuilder = false,
   bool hotReload = true,
 }) async {
   String root = Directory.current.path;
   DirectoryWatcher watcher = DirectoryWatcher(root);
-  Timer? timer;
   Timer? buildTimeout;
   Process? process;
   bool building = false;
@@ -131,10 +134,20 @@ Future<void> serverServe({
   Set<String> changed = <String>{};
   // the VM service of the running server, for hot reload
   String? vmService;
+  // the generated files that the running server started with
+  Map<String, String> generated = <String, String>{};
+  String? compileError;
+  // a build ended after the last save, so the generated files are not old
+  bool built = false;
+  // the last build failed, and build_runner printed why
+  bool buildFailed = false;
+  Timer? timer;
   await _stopStaleCompilers();
 
   Future<Process> start({Completer<void>? ready}) async {
     vmService = null;
+    compileError = null;
+    generated = readGeneratedFiles(root);
     Process started = await _startServer(
       ready: ready,
       hotReload: hotReload,
@@ -147,9 +160,14 @@ Future<void> serverServe({
     return started;
   }
 
+  late void Function() retry;
+
   // reloads or restarts the server for the changed files
   Future<void> apply() async {
     if (_stopping) return;
+    // a failed build deletes generated files, and the next good build often
+    // writes the same text again: that is no change for the server
+    changed.removeWhere((String file) => sameGenerated(file, root, generated));
     List<String> files = changed.toList();
     if (files.isEmpty) return;
     String? uri = vmService;
@@ -162,18 +180,54 @@ Future<void> serverServe({
     // it runs now, and the generated files of the build come after it.
     if (building && !reload) return;
     changed.removeAll(files);
-    if (uri != null && reload) {
+    if (uri != null) {
       Stopwatch watch = Stopwatch()..start();
-      if (await reloadServer(uri)) {
+      // a build can end during the reload: the reload still saw old files
+      bool wasBuilt = built;
+      ReloadResult result = await reloadServer(uri);
+      String? error = result.compileError;
+      if (error != null) {
+        // keep the files: the next save or build tries again
+        changed.addAll(files);
+        if (withBuilder && !wasBuilt) {
+          // the error may only say that the generated files are old. The
+          // end of the build tries again, or this timer when no build comes.
+          if (!building) {
+            timer?.cancel();
+            timer = Timer(built ? _debounce : _buildStartWait, () {
+              // a build that runs now tries again when it ends
+              if (building) return;
+              built = true;
+              retry();
+            });
+          }
+          return;
+        }
+        if (error != compileError) {
+          print(
+            '\x1B[33m[Dox] The new code does not compile yet, the old server '
+            'keeps running.\x1B[0m'
+            '${buildFailed && isMissingGenerated(error) ? '' : '\n$error'}',
+          );
+        }
+        compileError = error;
+        return;
+      }
+      compileError = null;
+      if (result.success && reload) {
+        // the VM may have loaded a new generated file before its file event
+        // came. The start text of that file is then no longer what runs.
+        generated.removeWhere(
+          (String file, _) => !sameGenerated(file, root, generated),
+        );
         print(
           '\x1B[34m[Dox] Hot reloaded in '
           '${watch.elapsedMilliseconds}ms\x1B[0m',
         );
         return;
       }
-      if (building) {
-        // eg. a generated part file is half written. Restart once when the
-        // build ends.
+      if (reload && building) {
+        // restart once when the build ends
         changed.addAll(files);
         print(
           '\x1B[33m[Dox] Hot reload failed, restarting after the '
@@ -181,7 +235,7 @@ Future<void> serverServe({
         );
         return;
       }
-      print('\x1B[33m[Dox] Hot reload failed, restarting..\x1B[0m');
+      if (reload) print('\x1B[33m[Dox] Hot reload failed, restarting..\x1B[0m');
     }
     Process? old = process;
     if (old != null) await stopProcess(old);
@@ -192,6 +246,7 @@ Future<void> serverServe({
 
   // one reload or restart at a time, so there is never a second server
   SerialRunner runner = SerialRunner(apply);
+  retry = runner.run;
 
   void restartAfter(Duration wait) {
     timer?.cancel();
@@ -224,7 +279,13 @@ Future<void> serverServe({
       return;
     }
     print("\x1B[34m[Dox] File changed: ${path.basename(event.path)}\x1B[0m");
-    changed.add(path.relative(event.path, from: root));
+    String file = path.relative(event.path, from: root);
+    changed.add(file);
+    if (!isGeneratedFile(file)) {
+      built = false;
+      // show the error again after each save, also when it is the same
+      compileError = null;
+    }
     Duration? wait = waitAfterChange(
       changed,
       reload: shouldHotReload(
@@ -233,7 +294,8 @@ Future<void> serverServe({
         hasVmService: vmService != null,
       ),
       building: building,
-      withBuilder: withBuilder,
+      // after a build only its generated files come, no other build
+      withBuilder: withBuilder && !built,
     );
     // null: the build that runs now restarts the server when it ends
     if (wait != null) restartAfter(wait);
@@ -254,8 +316,11 @@ Future<void> serverServe({
       onOutput: () {
         if (building) setBuilding(true);
       },
+      onBuildFailed: () => buildFailed = true,
       onBuild: (bool started) {
+        if (started) buildFailed = false;
         setBuilding(started);
+        built = !started;
         if (started) return;
         // only when a file changed, eg. the first build wrote new files.
         // The file events of the build can come a bit late (macOS), so wait
@@ -272,6 +337,7 @@ Future<void> serverServe({
   // eg. the app has no build_runner: restart without waiting for builds
   builder.exitCode.then((_) {
     withBuilder = false;
+    buildFailed = false;
     setBuilding(false);
     if (changed.isNotEmpty) restartAfter(_debounce);
   });
@@ -367,29 +433,95 @@ bool canHotReload(String file) {
       !file.endsWith('.g.dart');
 }
 
+/// The result of a hot reload.
+class ReloadResult {
+  const ReloadResult(this.success, [this.compileError]);
+
+  final bool success;
+
+  /// The compiler message when the new code does not compile. The server
+  /// then still runs the old code.
+  final String? compileError;
+}
+
+/// The first compiler error in [details], the text of a reload that the VM
+/// refused: `lib/a.dart:3:7: Error: ...` and the code lines below it. Null
+/// when it has no compiler error.
+String? compileErrorOf(String? details) {
+  if (details == null) return null;
+  List<String> error = <String>[];
+  for (String line in details.split('\n')) {
+    bool starts = _compileError.hasMatch(line);
+    if (error.isEmpty && !starts) continue;
+    if (error.isNotEmpty && (starts || line.contains(': Context: '))) break;
+    error.add(line);
+  }
+  return error.isEmpty ? null : error.join('\n').trimRight();
+}
+
+final RegExp _compileError = RegExp(r'^\S.*:\d+:\d+: Error: ');
+
+/// True when [error] says that a generated file is not there. A failed build
+/// deletes it, and build_runner has already printed the real error.
+bool isMissingGenerated(String error) {
+  return error.contains('Error when reading') && error.contains('.g.dart');
+}
+
+/// The text of each generated file in `lib/` of [root], by its path in the
+/// project.
+Map<String, String> readGeneratedFiles(String root) {
+  Map<String, String> files = <String, String>{};
+  Directory lib = Directory(path.join(root, 'lib'));
+  if (!lib.existsSync()) return files;
+  for (FileSystemEntity entity in lib.listSync(recursive: true)) {
+    String file = path.relative(entity.path, from: root);
+    if (entity is! File || !isGeneratedFile(file)) continue;
+    String? text = _read(entity);
+    if (text != null) files[file] = text;
+  }
+  return files;
+}
+
+/// True when [file] is a generated file with the same text as in [before].
+bool sameGenerated(String file, String root, Map<String, String> before) {
+  String? text = before[file];
+  return text != null && _read(File(path.join(root, file))) == text;
+}
+
+/// the text of [file], or null when build_runner deletes it right now
+String? _read(File file) {
+  try {
+    return file.readAsStringSync();
+  } on FileSystemException {
+    return null;
+  }
+}
+
 /// Hot reloads the server behind the VM service [uri]. Isolates made with
 /// `Isolate.spawn` share one isolate group, and a reload changes the whole
-/// group, so it reloads one isolate of each group. Returns false when the
-/// reload fails, eg. a compile error or a change the VM can not reload.
+/// group, so it reloads one isolate of each group. The result says if the
+/// code does not compile, or if the VM can not do this change.
 ///
 /// The whole reload has a 10 second limit. A server that is stuck (a busy
 /// loop, or paused at a breakpoint) can not hang dox: the reload fails and
 /// dox restarts the server.
-Future<bool> reloadServer(String uri) async {
+Future<ReloadResult> reloadServer(String uri) async {
   Future<VmService> connecting = vmServiceConnectUri(
     convertToWebSocketUrl(serviceProtocolUrl: Uri.parse(uri)).toString(),
   );
   try {
     return await _reload(connecting).timeout(const Duration(seconds: 10));
+  } on RPCError catch (e) {
+    return ReloadResult(false, compileErrorOf(e.details));
   } catch (_) {
-    return false;
+    return const ReloadResult(false);
   } finally {
     // also closes a connection that opened after the time limit
     connecting.then(_dispose, onError: (_) {});
   }
 }
 
-Future<bool> _reload(Future<VmService> connecting) async {
+Future<ReloadResult> _reload(Future<VmService> connecting) async {
   VmService vm = await connecting;
   VM info = await vm.getVM();
   int reloaded = 0;
@@ -398,10 +530,12 @@ Future<bool> _reload(Future<VmService> connecting) async {
     List<IsolateRef> isolates = group.isolates ?? <IsolateRef>[];
     if (isolates.isEmpty) continue;
     ReloadReport report = await vm.reloadSources(isolates.first.id!);
-    if (report.success != true) return false;
+    if (report.success != true) {
+      return const ReloadResult(false);
+    }
     reloaded++;
   }
-  return reloaded > 0;
+  return ReloadResult(reloaded > 0);
 }
 
 Future<void> _dispose(VmService vm) async {
@@ -532,9 +666,11 @@ Future<Process> _startServer({
 }
 
 /// Runs `build_runner watch`. [onBuild] gets true when a build starts and
-/// false when it ends. [onOutput] runs for each stdout line.
+/// false when it ends. [onBuildFailed] runs before that when the build
+/// failed. [onOutput] runs for each stdout line.
 Future<Process> watchBuilder({
   void Function(bool started)? onBuild,
+  void Function()? onBuildFailed,
   void Function()? onOutput,
 }) async {
   var process = await Process.start('dart', ['run', 'build_runner', 'watch']);
@@ -543,6 +679,9 @@ Future<Process> watchBuilder({
   process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(
     (String line) {
       onOutput?.call();
+      if (line.contains('Failed to build with build_runner')) {
+        onBuildFailed?.call();
+      }
       bool? started = buildRunnerBuildState(line);
       if (started != null) onBuild?.call(started);
       // errors and warnings of the build, without the progress lines

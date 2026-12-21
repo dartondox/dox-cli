@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dox/src/tools/server_serve.dart';
+import 'package:path/path.dart' as path;
 import 'package:test/test.dart';
 
 void main() {
@@ -190,6 +191,52 @@ void main() {
       isTrue,
     );
     expect(showBuildRunnerLine('  W json_serializable: unused key'), isTrue);
+  });
+
+  test('compileErrorOf gives the first compiler error', () {
+    String details =
+        '/app/lib/a.dart:3:18: Error: Expected a name.\n'
+        'void f(){ return return 1 }\n'
+        '                 ^^^^^^\n'
+        "/app/lib/a.dart:3:25: Error: Expected ';' after this.\n";
+    expect(
+      compileErrorOf(details),
+      '/app/lib/a.dart:3:18: Error: Expected a name.\n'
+      'void f(){ return return 1 }\n'
+      '                 ^^^^^^',
+    );
+    // the VM can not do this change: dox must restart
+    expect(compileErrorOf('Const class cannot remove fields'), isNull);
+    expect(compileErrorOf(null), isNull);
+  });
+
+  test('a missing generated file is not shown as the error', () {
+    expect(
+      isMissingGenerated(
+        "lib/app.dart:6:8: Error: Error when reading 'lib/a.g.dart': gone",
+      ),
+      isTrue,
+    );
+    expect(isMissingGenerated("lib/a.g.dart:6:8: Error: No 'x'."), isFalse);
+  });
+
+  test('a generated file written again with the same text is no change', () {
+    Directory dir = Directory.systemTemp.createTempSync('dox_serve_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    String file = path.join('lib', 'generated', 'container.g.dart');
+    File generated = File(path.join(dir.path, file))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('a');
+    Map<String, String> before = readGeneratedFiles(dir.path);
+    expect(before, <String, String>{file: 'a'});
+
+    generated.deleteSync();
+    expect(sameGenerated(file, dir.path, before), isFalse);
+    generated.writeAsStringSync('a');
+    expect(sameGenerated(file, dir.path, before), isTrue);
+    generated.writeAsStringSync('b');
+    expect(sameGenerated(file, dir.path, before), isFalse);
+    expect(sameGenerated('lib/new.g.dart', dir.path, before), isFalse);
   });
 
   test('SerialRunner never runs the job twice at the same time', () async {
