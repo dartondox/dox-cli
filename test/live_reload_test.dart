@@ -97,6 +97,14 @@ void main() {
     expect(reloads(<String>[]), isFalse);
   });
 
+  test('isPortTaken knows the texts of the OS and of dart:io', () {
+    expect(isPortTaken('OS Error: Address already in use, errno = 48'), isTrue);
+    expect(isPortTaken('dox_http_native: address already in use'), isTrue);
+    expect(isPortTaken('The shared flag to bind() needs to be `true`'), isTrue);
+    expect(isPortTaken('Connection refused'), isFalse);
+    expect(isPortTaken(null), isFalse);
+  });
+
   test('a live reload waits a short time', () {
     expect(
       waitAfterChange(

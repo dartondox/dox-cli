@@ -26,14 +26,10 @@ class LiveReload {
   /// The service extensions of `LiveServer` in dox_core.
   static const String _start = 'ext.dox.live.start';
   static const String _stop = 'ext.dox.live.stop';
+  static const String _cancel = 'ext.dox.live.cancel';
 
-  /// `LiveServer` waits 30 seconds for the new app and 5 seconds for the end
-  /// of one that did not start. The first start of the server can come
-  /// before that.
-  static const Duration _startLimit = Duration(seconds: 70);
-
-  /// `LiveServer` kills an app that does not stop in 5 seconds.
-  static const Duration _stopLimit = Duration(seconds: 8);
+  /// `LiveServer` kills an app that does not stop in 7 seconds.
+  static const Duration _stopLimit = Duration(seconds: 10);
 
   /// The VM service is up a bit before the `LiveServer`.
   static const Duration _findLimit = Duration(seconds: 5);
@@ -134,18 +130,27 @@ Future<void> main(List<String> args, [Object? message]) {
   }
 
   /// Starts the app from [kernel]. Gives the error when it does not serve;
-  /// then nothing of it is left.
+  /// then nothing of it is left. An app can need minutes to start, so this
+  /// has no time limit: [cancel] ends it.
   Future<String?> start(File kernel) async {
-    Response answer = await vm
-        .callServiceExtension(
-          _start,
-          isolateId: supervisor,
-          args: <String, String>{'kernel': kernel.absolute.path},
-        )
-        .timeout(_startLimit);
+    Response answer = await vm.callServiceExtension(
+      _start,
+      isolateId: supervisor,
+      args: <String, String>{'kernel': kernel.absolute.path},
+    );
     String? error = answer.json?['error'] as String?;
     if (error != null) await _killRest(old: false);
     return error;
+  }
+
+  /// Stops the app of a [start] that still waits. That call then gives an
+  /// error.
+  Future<void> cancel() async {
+    try {
+      await vm.callServiceExtension(_cancel, isolateId: supervisor);
+    } on Object {
+      // the server is gone, and the start with it
+    }
   }
 
   /// The last [stopOld]. An app of an earlier reload can still end its open
