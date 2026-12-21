@@ -139,6 +139,8 @@ Future<void> serverServe({
   String? compileError;
   // a build ended after the last save, so the generated files are not old
   bool built = false;
+  // the last build failed, and build_runner printed why
+  bool buildFailed = false;
   Timer? timer;
   await _stopStaleCompilers();
 
@@ -205,7 +207,7 @@ Future<void> serverServe({
           print(
             '\x1B[33m[Dox] The new code does not compile yet, the old server '
             'keeps running.\x1B[0m'
-            '${withBuilder && isMissingGenerated(error) ? '' : '\n$error'}',
+            '${buildFailed && isMissingGenerated(error) ? '' : '\n$error'}',
           );
         }
         compileError = error;
@@ -213,6 +215,11 @@ Future<void> serverServe({
       }
       compileError = null;
       if (result.success && reload) {
+        // the VM may have loaded a new generated file before its file event
+        // came. The start text of that file is then no longer what runs.
+        generated.removeWhere(
+          (String file, _) => !sameGenerated(file, root, generated),
+        );
         print(
           '\x1B[34m[Dox] Hot reloaded in '
           '${watch.elapsedMilliseconds}ms\x1B[0m',
@@ -309,7 +316,9 @@ Future<void> serverServe({
       onOutput: () {
         if (building) setBuilding(true);
       },
+      onBuildFailed: () => buildFailed = true,
       onBuild: (bool started) {
+        if (started) buildFailed = false;
         setBuilding(started);
         built = !started;
         if (started) return;
@@ -328,6 +337,7 @@ Future<void> serverServe({
   // eg. the app has no build_runner: restart without waiting for builds
   builder.exitCode.then((_) {
     withBuilder = false;
+    buildFailed = false;
     setBuilding(false);
     if (changed.isNotEmpty) restartAfter(_debounce);
   });
@@ -656,9 +666,11 @@ Future<Process> _startServer({
 }
 
 /// Runs `build_runner watch`. [onBuild] gets true when a build starts and
-/// false when it ends. [onOutput] runs for each stdout line.
+/// false when it ends. [onBuildFailed] runs before that when the build
+/// failed. [onOutput] runs for each stdout line.
 Future<Process> watchBuilder({
   void Function(bool started)? onBuild,
+  void Function()? onBuildFailed,
   void Function()? onOutput,
 }) async {
   var process = await Process.start('dart', ['run', 'build_runner', 'watch']);
@@ -667,6 +679,9 @@ Future<Process> watchBuilder({
   process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(
     (String line) {
       onOutput?.call();
+      if (line.contains('Failed to build with build_runner')) {
+        onBuildFailed?.call();
+      }
       bool? started = buildRunnerBuildState(line);
       if (started != null) onBuild?.call(started);
       // errors and warnings of the build, without the progress lines

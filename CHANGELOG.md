@@ -2,7 +2,7 @@
 
 - Fix: a syntax error stopped the server of `dox serve`. The server stayed down until you corrected the error. Now `dox serve` makes sure that the new code compiles before it stops the old server. If the code does not compile, the old server continues to run and `dox serve` shows the first error.
 - Fix: after a change to a DTO, `dox serve` could start the server with old generated files. Now `dox serve` waits for the end of the build.
-- When you correct a syntax error, `dox serve` hot reloads the code. It restarts the server only if the text of a generated file changed.
+- When you correct a syntax error, `dox serve` hot reloads the code. It restarts the server only if the text of a generated file changed, or if the error was in a file that always causes a restart, such as a route or config file.
 - These fixes use hot reload. With `--no-reload`, `dox serve` operates as before.
 
 ## 3.2.4
