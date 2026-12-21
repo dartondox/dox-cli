@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,31 +7,36 @@ import 'package:vm_service/vm_service.dart';
 
 /// Puts a change live with no restart of the server process.
 ///
-/// It needs a dox_core with `LiveServer`. The server then has two isolate
-/// groups: one serves and the other one waits. A change is loaded only in
-/// the group that waits. That group runs `main()` again in a new isolate,
-/// and when it serves, the other group stops. So the server that runs
-/// never sees code that does not compile or does not start.
+/// It needs a dox_core with `LiveServer`. The resident compiler of `dox
+/// serve` compiles the app to a kernel file. The server process starts
+/// that file next to the app that runs, in an isolate group of its own.
+/// When it serves, the old app stops. So the server that runs never sees
+/// code that does not compile or does not start.
 class LiveReload {
-  LiveReload(this.vm);
+  LiveReload(this.vm, this.supervisor, this._before);
 
   final VmService vm;
+
+  /// The isolate with the `LiveServer`. It never runs app code.
+  final String supervisor;
+
+  /// The isolate groups that ran before [start].
+  final Set<String> _before;
 
   /// The service extensions of `LiveServer` in dox_core.
   static const String _start = 'ext.dox.live.start';
   static const String _stop = 'ext.dox.live.stop';
-  static const String _state = 'ext.dox.live.state';
 
-  /// The most time for `main()` of the app to start the server.
-  static const Duration _startLimit = Duration(seconds: 30);
+  /// `LiveServer` waits 30 seconds for the new app and 5 seconds for the end
+  /// of one that did not start. The first start of the server can come
+  /// before that.
+  static const Duration _startLimit = Duration(seconds: 70);
 
   /// `LiveServer` kills an app that does not stop in 5 seconds.
   static const Duration _stopLimit = Duration(seconds: 8);
 
-  /// The second isolate group starts after the server is up, and dox_core
-  /// replaces a group after some reloads. A save right then waits this long
-  /// for the new one.
-  static const Duration _groupLimit = Duration(seconds: 5);
+  /// The VM service is up a bit before the `LiveServer`.
+  static const Duration _findLimit = Duration(seconds: 5);
 
   /// The file that `dox serve` starts, in the project [root]. It runs
   /// `bin/server.dart` in the `LiveServer` of dox_core. Null when the
@@ -51,7 +57,9 @@ import 'package:dox_core/isolate/live_server.dart';
 
 import '../../bin/server.dart' as app;
 
-Future<void> main(List<String> args) => LiveServer.run(app.main, args);
+Future<void> main(List<String> args, [Object? message]) {
+  return LiveServer.run(app.main, args, message);
+}
 ''';
 
   /// True when the dox_core that the project [root] uses has `LiveServer`.
@@ -77,6 +85,11 @@ Future<void> main(List<String> args) => LiveServer.run(app.main, args);
     return false;
   }
 
+  /// When `dart pub get` last changed the packages of the project [root].
+  static DateTime? packagesDate(String root) {
+    return _packageConfig(root)?.lastModifiedSync();
+  }
+
   /// The package config of [root]. In a pub workspace it is in a folder
   /// above it.
   static File? _packageConfig(String root) {
@@ -91,108 +104,151 @@ Future<void> main(List<String> args) => LiveServer.run(app.main, args);
     }
   }
 
-  /// The isolate groups with a `LiveServer`.
-  Future<List<LiveGroup>> groups() async {
-    List<LiveGroup> found = <LiveGroup>[];
-    VM info = await vm.getVM();
-    for (IsolateGroupRef ref in info.isolateGroups ?? <IsolateGroupRef>[]) {
-      try {
-        LiveGroup? group = await _group(await vm.getIsolateGroup(ref.id!));
-        if (group != null) found.add(group);
-      } on SentinelException {
-        // it just ended
-      }
-    }
-    return found;
-  }
-
-  Future<LiveGroup?> _group(IsolateGroup group) async {
-    List<IsolateRef> isolates = group.isolates ?? <IsolateRef>[];
-    for (IsolateRef ref in isolates) {
-      Isolate isolate = await vm.getIsolate(ref.id!);
-      if (!(isolate.extensionRPCs?.contains(_state) ?? false)) continue;
-      Response answer = await vm.callServiceExtension(
-        _state,
-        isolateId: ref.id!,
-      );
-      return LiveGroup(ref.id!, '${answer.json?['state']}', <String>[
-        for (IsolateRef other in isolates)
-          if (other.id != ref.id) other.id!,
-      ]);
-    }
-    return null;
-  }
-
-  /// The group that serves and the one that waits, or null when the
-  /// second one does not come.
-  Future<({LiveGroup serves, LiveGroup waits})?> pair() async {
+  /// The `LiveServer` behind [vm], or null when there is none.
+  static Future<LiveReload?> find(VmService vm) async {
     Stopwatch watch = Stopwatch()..start();
-    while (watch.elapsed < _groupLimit) {
-      LiveGroup? serves;
-      LiveGroup? waits;
-      for (LiveGroup group in await groups()) {
-        if (group.state == 'serves') serves = group;
-        if (group.state == 'waits') waits = group;
+    while (watch.elapsed < _findLimit) {
+      VM info = await vm.getVM();
+      for (IsolateRef ref in info.isolates ?? <IsolateRef>[]) {
+        if (await _isSupervisor(vm, ref.id!)) {
+          return LiveReload(vm, ref.id!, <String>{
+            for (IsolateGroupRef group
+                in info.isolateGroups ?? <IsolateGroupRef>[])
+              group.id!,
+          });
+        }
       }
-      if (serves != null && waits != null) {
-        return (serves: serves, waits: waits);
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     return null;
   }
 
-  /// Starts the app in [group] on the new code. Gives the error when it
-  /// does not start; then nothing of it is left.
-  Future<String?> start(LiveGroup group) async {
-    Response answer = await vm
-        .callServiceExtension(_start, isolateId: group.supervisor)
-        .timeout(_startLimit);
-    String? error = answer.json?['error'] as String?;
-    if (error != null) await _killRest(group);
-    return error;
-  }
-
-  /// Stops the app in [group]: open requests end, providers shut down.
-  /// True when nothing of the app is left.
-  Future<bool> stop(LiveGroup group) async {
+  static Future<bool> _isSupervisor(VmService vm, String isolateId) async {
     try {
-      await vm
-          .callServiceExtension(_stop, isolateId: group.supervisor)
-          .timeout(_stopLimit);
-      await _killRest(group);
-      return true;
-    } on Object {
+      Isolate isolate = await vm.getIsolate(isolateId);
+      return isolate.extensionRPCs?.contains(_start) ?? false;
+    } on SentinelException {
+      // it just ended
       return false;
     }
   }
 
-  /// Kills the isolates that the app left behind in [group], for example
-  /// one that the app started itself, or one with a request that hangs.
-  Future<void> _killRest(LiveGroup group) async {
-    for (LiveGroup now in await groups()) {
-      if (now.supervisor != group.supervisor) continue;
-      for (String isolateId in now.others) {
-        try {
-          await vm.kill(isolateId);
-        } on Object {
-          // it just ended
+  /// Starts the app from [kernel]. Gives the error when it does not serve;
+  /// then nothing of it is left.
+  Future<String?> start(File kernel) async {
+    Response answer = await vm
+        .callServiceExtension(
+          _start,
+          isolateId: supervisor,
+          args: <String, String>{'kernel': kernel.absolute.path},
+        )
+        .timeout(_startLimit);
+    String? error = answer.json?['error'] as String?;
+    if (error != null) await _killRest(old: false);
+    return error;
+  }
+
+  /// The last [stopOld]. An app of an earlier reload can still end its open
+  /// requests when the next one stops.
+  static Future<bool> _lastStop = Future<bool>.value(true);
+
+  /// Stops the app that ran before [start]: open requests end, providers
+  /// shut down. False when it hangs. True when it is gone, also with the
+  /// whole server.
+  Future<bool> stopOld() {
+    return _lastStop = _stopAfter(_lastStop);
+  }
+
+  Future<bool> _stopAfter(Future<bool> earlier) async {
+    try {
+      await vm
+          .callServiceExtension(_stop, isolateId: supervisor)
+          .timeout(_stopLimit);
+      // `_before` has the group of the earlier app too
+      await earlier;
+      await _killRest(old: true);
+      return true;
+    } on TimeoutException {
+      return false;
+    } on Object {
+      return true;
+    }
+  }
+
+  /// Kills the isolates that an app left behind, for example one that the
+  /// app started itself, or one with a request that hangs: those of the
+  /// [old] app, or those of the new one.
+  Future<void> _killRest({required bool old}) async {
+    VM info = await vm.getVM();
+    for (IsolateGroupRef ref in info.isolateGroups ?? <IsolateGroupRef>[]) {
+      if (_before.contains(ref.id) != old) continue;
+      try {
+        IsolateGroup group = await vm.getIsolateGroup(ref.id!);
+        for (IsolateRef isolate in group.isolates ?? <IsolateRef>[]) {
+          if (isolate.id != supervisor) await vm.kill(isolate.id!);
         }
+      } on Object {
+        // it just ended
       }
     }
   }
 }
 
-/// An isolate group with a `LiveServer`.
-class LiveGroup {
-  const LiveGroup(this.supervisor, this.state, this.others);
+/// The resident compiler that `dox serve` starts the server with. It keeps
+/// the compiled app in memory, so it only compiles the changed files.
+class LiveCompiler {
+  LiveCompiler(this.infoFile, this.root);
 
-  /// The isolate with the `LiveServer`. It never runs app code.
-  final String supervisor;
+  /// The file where the compiler writes its address.
+  final String infoFile;
 
-  /// `serves`, `waits` or `retired`
-  final String state;
+  /// The project folder.
+  final String root;
 
-  /// The isolates of the app. Empty in the group that waits.
-  final List<String> others;
+  static const Duration _limit = Duration(seconds: 30);
+
+  /// Compiles [entry] to [kernel], with the options of the `dart run` that
+  /// started the server. Gives what the compiler prints when the code does
+  /// not compile, or null. Throws when the compiler does not answer.
+  Future<String?> compile(String entry, File kernel) async {
+    RegExpMatch? address = RegExp(r'address:(\S+).*?port:(\d+)')
+        .firstMatch(File(infoFile).readAsStringSync());
+    if (address == null) throw StateError('no resident compiler');
+    Socket socket = await Socket.connect(
+      address.group(1)!,
+      int.parse(address.group(2)!),
+    );
+    try {
+      socket.writeln(
+        jsonEncode(<String, Object?>{
+          'command': 'compile',
+          'executable': path.join(root, entry),
+          'output-dill': kernel.absolute.path,
+          'useCachedCompilerOptionsAsBase': true,
+        }),
+      );
+      Map<String, dynamic> answer = await _answer(socket).timeout(_limit);
+      if (answer['success'] == true) return null;
+      List<dynamic>? lines = answer['compilerOutputLines'] as List<dynamic>?;
+      // no lines: the compiler did not understand the request
+      if (lines == null || lines.isEmpty) throw StateError('$answer');
+      return lines.join('\n').replaceAll('$root${path.separator}', '');
+    } finally {
+      socket.destroy();
+    }
+  }
+
+  /// The compiler sends one JSON object. A long one comes in parts.
+  Future<Map<String, dynamic>> _answer(Socket socket) async {
+    String text = '';
+    await for (String part in utf8.decoder.bind(socket)) {
+      text += part;
+      try {
+        return jsonDecode(text) as Map<String, dynamic>;
+      } on FormatException {
+        // the rest comes in the next part
+      }
+    }
+    throw StateError('the resident compiler closed the connection');
+  }
 }

@@ -120,9 +120,10 @@ Future<void> _stopStaleCompilers() async {
 /// VM hot reload), and all other files restart it. A change that can not go
 /// live this way also restarts the server.
 ///
-/// Code that does not compile never stops a running server: dox asks the
-/// VM to reload first, also before a restart. The old server keeps running
-/// until the next save or build gives code that compiles.
+/// Code that does not compile never stops a running server: dox compiles it
+/// first (with an older dox_core, the VM does in its reload), also before a
+/// restart. The old server keeps running until the next save or build gives
+/// code that compiles. With a live reload the code must start too.
 Future<void> serverServe({
   bool withBuilder = false,
   bool hotReload = true,
@@ -147,6 +148,10 @@ Future<void> serverServe({
   await _stopStaleCompilers();
   String? liveEntry = hotReload ? LiveReload.writeEntry(root) : null;
   bool live = liveEntry != null;
+  // `dart pub get` ran since the server started: `dart run` must build the
+  // native code of a new package
+  DateTime? packages;
+  bool packagesChanged() => live && packages != LiveReload.packagesDate(root);
 
   // the build must write the generated part of these files first
   bool needsBuild(Iterable<String> files) {
@@ -160,6 +165,7 @@ Future<void> serverServe({
     vmService = null;
     compileError = null;
     generated = readGeneratedFiles(root);
+    packages = LiveReload.packagesDate(root);
     Process started = await _startServer(
       entry: liveEntry ?? 'bin/server.dart',
       ready: ready,
@@ -184,12 +190,15 @@ Future<void> serverServe({
     List<String> files = changed.toList();
     if (files.isEmpty) return;
     String? uri = vmService;
-    bool reload = shouldHotReload(
-      files,
-      hotReload: hotReload,
-      hasVmService: uri != null,
-      live: live,
-    );
+    Process? server = process;
+    bool reload =
+        !packagesChanged() &&
+        shouldHotReload(
+          files,
+          hotReload: hotReload,
+          hasVmService: uri != null,
+          live: live,
+        );
     // the restart comes when the build ends. A hot reload does not wait:
     // it runs now, and the generated files of the build come after it.
     if (building && (!reload || needsBuild(files))) return;
@@ -199,7 +208,14 @@ Future<void> serverServe({
       Stopwatch watch = Stopwatch()..start();
       // a build can end during the reload: the reload still saw old files
       bool wasBuilt = built;
-      ReloadResult result = await reloadServer(uri, live: live, start: reload);
+      ReloadResult result = liveEntry == null
+          ? await reloadServer(uri)
+          : await reloadLive(
+              uri,
+              LiveCompiler(_compilerInfoFile, root),
+              liveEntry,
+              start: reload,
+            );
       String? error = result.compileError ?? result.startError;
       if (error != null) {
         // keep the files: the next save or build tries again
@@ -225,7 +241,8 @@ Future<void> serverServe({
           print(
             '\x1B[33m[Dox] The new code $problem, the old server '
             'keeps running.\x1B[0m'
-            '${buildFailed && isMissingGenerated(error) ? '' : '\n$error'}',
+            '${buildFailed && isMissingGenerated(error) ? '' : '\n$error'}'
+            '${error.contains('ddress already in use') ? _portHint : ''}',
           );
         }
         compileError = error;
@@ -243,8 +260,14 @@ Future<void> serverServe({
           '\x1B[34m[Dox] Hot reloaded in '
           '${watch.elapsedMilliseconds}ms\x1B[0m',
         );
-        // the old code ends its open requests before the next reload
-        if (await result.oldStopped) return;
+        // The old code ends its open requests now. The next save does not
+        // wait for that. When it does not stop, only a restart can end it.
+        result.oldStopped.then((bool stopped) {
+          if (stopped || _stopping || !identical(server, process)) return;
+          changed.add(path.join('bin', 'server.dart'));
+          retry();
+        });
+        return;
       }
       if (reload && building) {
         // restart once when the build ends
@@ -258,6 +281,10 @@ Future<void> serverServe({
       if (reload) print('\x1B[33m[Dox] Hot reload failed, restarting..\x1B[0m');
     }
     Process? old = process;
+    // with a live reload a restart is rare, so say why the server is down
+    if (live && uri != null && !reload) {
+      print('\x1B[34m[Dox] This change needs a restart..\x1B[0m');
+    }
     if (old != null) await stopProcess(old);
     // Ctrl+C came while the old server stopped: do not start a new one
     if (_stopping) return;
@@ -495,8 +522,8 @@ class ReloadResult {
 
   final Future<bool>? _oldStopped;
 
-  /// [LiveReload] only: the old code stopped. False when it did not, so the
-  /// server needs a restart.
+  /// [LiveReload] only: when the old code stopped. False when it did not, so
+  /// the server needs a restart.
   Future<bool> get oldStopped => _oldStopped ?? Future<bool>.value(true);
 }
 
@@ -568,48 +595,63 @@ String? _read(File file) {
 /// group, so it reloads one isolate of each group. The result says if the
 /// code does not compile, or if the VM can not do this change.
 ///
-/// With [live], see [LiveReload], it reloads only the group that waits, and
-/// with [start] that group then takes over. Without [start] it is only a
-/// check that the code compiles.
-///
 /// The whole reload has a 10 second limit. A server that is stuck (a busy
 /// loop, or paused at a breakpoint) can not hang dox: the reload fails and
 /// dox restarts the server.
-Future<ReloadResult> reloadServer(
-  String uri, {
-  bool live = false,
-  bool start = true,
-}) async {
-  Future<VmService> connecting = vmServiceConnectUri(
-    convertToWebSocketUrl(serviceProtocolUrl: Uri.parse(uri)).toString(),
-  );
-  Future<bool>? oldStopped;
+Future<ReloadResult> reloadServer(String uri) async {
+  Future<VmService> connecting = _connect(uri);
   try {
-    if (!live) {
-      return await _reload(connecting).timeout(const Duration(seconds: 10));
-    }
-    LiveReload reload = LiveReload(await connecting);
-    var pair = await reload.pair();
-    if (pair == null) return const ReloadResult(false);
-    ReloadReport report = await reload.vm
-        .reloadSources(pair.waits.supervisor)
-        .timeout(const Duration(seconds: 10));
-    if (report.success != true) return _refused(report);
-    if (!start) return const ReloadResult(true);
-    String? error = await reload.start(pair.waits);
-    if (error != null) return ReloadResult(false, null, error);
-    oldStopped = reload.stop(pair.serves);
-    return ReloadResult(true, null, null, oldStopped);
+    return await _reload(connecting).timeout(const Duration(seconds: 10));
   } on RPCError catch (e) {
     return ReloadResult(false, compileErrorOf(e.details));
   } catch (_) {
     return const ReloadResult(false);
   } finally {
     // also closes a connection that opened after the time limit
+    connecting.then(_dispose, onError: (_) {});
+  }
+}
+
+/// Compiles [entry] with the [compiler] and starts it in the server behind
+/// the VM service [uri], see [LiveReload]. Without [start] it is only a
+/// check that the code compiles.
+Future<ReloadResult> reloadLive(
+  String uri,
+  LiveCompiler compiler,
+  String entry, {
+  bool start = true,
+}) async {
+  File kernel = File('${compiler.infoFile}.dill');
+  // it connects while the compiler works
+  Future<VmService> connecting = _connect(uri)..ignore();
+  Future<bool>? oldStopped;
+  try {
+    String? output = await compiler.compile(entry, kernel);
+    if (output != null) {
+      return ReloadResult(false, compileErrorOf(output) ?? output);
+    }
+    if (!start) return const ReloadResult(true);
+    LiveReload? reload = await LiveReload.find(await connecting);
+    if (reload == null) return const ReloadResult(false);
+    String? error = await reload.start(kernel);
+    if (error != null) return ReloadResult(false, null, error);
+    oldStopped = reload.stopOld();
+    return ReloadResult(true, null, null, oldStopped);
+  } catch (_) {
+    return const ReloadResult(false);
+  } finally {
+    // the server has read it: the next one must be a new file
+    if (kernel.existsSync()) kernel.deleteSync();
     Future<VmService> done = connecting;
     if (oldStopped != null) done = oldStopped.then((_) => connecting);
     done.then(_dispose, onError: (_) {});
   }
+}
+
+Future<VmService> _connect(String uri) {
+  return vmServiceConnectUri(
+    convertToWebSocketUrl(serviceProtocolUrl: Uri.parse(uri)).toString(),
+  );
 }
 
 /// The result for a [report] of a reload that the VM did not do. The VM
@@ -673,12 +715,19 @@ String? vmServiceUri(String line) {
       ?.group(1);
 }
 
+/// The new code starts while the old one still runs, so a port that the app
+/// opens itself is not free then.
+const String _portHint =
+    '\n[Dox] The old server still has its ports. When the app opens a port '
+    'on its own, use `dox serve --no-reload`.';
+
 /// Wait this long after the last change before the restart.
 const Duration _debounce = Duration(milliseconds: 200);
 
 /// The same before a [LiveReload]. It is short: the server is never down, so
-/// a second reload for a file that comes later costs little.
-const Duration _liveDebounce = Duration(milliseconds: 50);
+/// a second reload for a file that comes later costs little. The files of
+/// one "save all" come closer together than this.
+const Duration _liveDebounce = Duration(milliseconds: 20);
 
 /// With build_runner, wait this long for a build to start after a save.
 /// When no build starts, the server restarts anyway.
@@ -733,18 +782,23 @@ Future<Process> _startServer({
   _usesResidentCompiler = true;
   // the resident compiler keeps the compiled app in memory, so a restart
   // only compiles the changed files
-  Process process = await Process.start('dart', <String>[
-    'run',
-    '--resident',
-    // no "compiler started" message, dox stops it on exit
-    '--quiet',
-    // `=` is needed: dart run passes the two-word form on as a VM flag
-    '--resident-compiler-info-file=$_compilerInfoFile',
-    // port 0 = a free port. It listens on localhost only. DevTools is served
-    // too (it does not slow the start): the VM service link opens it.
-    if (hotReload) '--enable-vm-service=0',
-    entry,
-  ]);
+  Process process = await Process.start(
+    'dart',
+    <String>[
+      'run',
+      '--resident',
+      // no "compiler started" message, dox stops it on exit
+      '--quiet',
+      // `=` is needed: dart run passes the two-word form on as a VM flag
+      '--resident-compiler-info-file=$_compilerInfoFile',
+      // port 0 = a free port. It listens on localhost only. DevTools is served
+      // too (it does not slow the start): the VM service link opens it.
+      if (hotReload) '--enable-vm-service=0',
+      entry,
+      // dox_core then uses one isolate, when the app does not set a number
+    ],
+    environment: const <String, String>{'DOX_SERVE': '1'},
+  );
   _track(process);
   void show(String line) {
     if (line.isEmpty || isHiddenServerLine(line)) return;
