@@ -164,6 +164,8 @@ Future<void> serverServe({
   LiveReload? starting;
   // a newer save ended that start
   bool replaced = false;
+  // the server that dox itself stops, for a restart
+  Process? stopped;
   Timer? timer;
   await _stopStaleCompilers();
   String? liveEntry = hotReload ? LiveReload.writeEntry(root) : null;
@@ -204,16 +206,28 @@ Future<void> serverServe({
         dates.compiled();
         vmService = uri;
       },
+      // `--no-reload` has no VM service. ponytail: an app with no logger
+      // does not print the line, then each saved file gets a new date
+      onServing: dates.compiled,
       onPortTaken: () => portTaken = true,
     );
     // a crashed server has no VM service anymore
     started.exitCode.then((_) async {
       if (!identical(process, started)) return;
       vmService = null;
-      if (!reloaded) return;
+      // also when the code did not compile
+      dates.compiled();
+      if (!reloaded || identical(stopped, started)) return;
       // its last lines can come a bit after its end
       await Future<void>.delayed(const Duration(milliseconds: 100));
-      if (!portTaken || _stopping || !identical(process, started)) return;
+      if (_stopping || !identical(process, started)) return;
+      if (!portTaken) {
+        print(
+          '\x1B[31m[Dox] The server stopped. The next save starts it '
+          'again.\x1B[0m',
+        );
+        return;
+      }
       // the new code served, then opened the port that the old code had
       restartForPort();
       changed.add(path.join('bin', 'server.dart'));
@@ -288,6 +302,8 @@ Future<void> serverServe({
             );
       dates.compiled();
       starting = null;
+      // Ctrl+C ended the reload
+      if (_stopping) return;
       if (replaced && result.startError != null) {
         // the next run of this starts the newer code
         changed.addAll(files);
@@ -367,7 +383,10 @@ Future<void> serverServe({
     if (live && uri != null && !reload) {
       print('\x1B[34m[Dox] This change needs a restart..\x1B[0m');
     }
-    if (old != null) await stopProcess(old);
+    if (old != null) {
+      stopped = old;
+      await stopProcess(old);
+    }
     // Ctrl+C came while the old server stopped: do not start a new one
     if (_stopping) return;
     process = await start();
@@ -883,13 +902,15 @@ bool showBuildRunnerLine(String line) {
 /// Starts [entry] (`bin/server.dart`). [ready] completes when the server prints
 /// "Server started at" or stops. With [hotReload], the VM service runs on a
 /// free local port and [onVmService] gets its address. [onPortTaken] runs
-/// for a line that says that a port is not free.
+/// for a line that says that a port is not free, and [onServing] for
+/// "Server started at".
 Future<Process> _startServer({
   required String entry,
   Completer<void>? ready,
   bool hotReload = false,
   void Function(String uri)? onVmService,
   void Function()? onPortTaken,
+  void Function()? onServing,
 }) async {
   // dox is stopping: a new server would only leave a compiler behind
   if (_stopping) throw StateError('dox is stopping, no new server');
@@ -921,8 +942,9 @@ Future<Process> _startServer({
     String? uri = vmServiceUri(line);
     if (uri != null) onVmService?.call(uri);
     if (isPortTaken(line)) onPortTaken?.call();
-    if (line.contains('Server started at') && !(ready?.isCompleted ?? true)) {
-      ready!.complete();
+    if (line.contains('Server started at')) {
+      onServing?.call();
+      if (!(ready?.isCompleted ?? true)) ready!.complete();
     }
   }
 
