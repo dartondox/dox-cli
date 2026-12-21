@@ -1,5 +1,7 @@
 ## Unreleased
 
+- New: `dox client:generate <file>` writes a typed API client for the routes of your app. A `.dart` file is for Flutter and Dart. A `.ts` file is for TypeScript. The command does not replace a file that Dox did not make. This needs dox_core 3.3.0 or later.
+- Changed: `dox openapi:generate` does not need `bin/openapi.dart`. If your app has this file, the command runs it.
 - New: `dox serve` shows a saved change with no restart of the server. The new code starts next to the old code, on the same port. Then the old code completes its open requests and stops. It closes a request or a stream that is open for more than 3 seconds. If the new code does not compile or does not start, the old code continues to run. This needs dox_core 3.3.0 or later. With an older dox_core, `dox serve` operates as before.
 - A change in `bin/` or `db/`, or a new package, restarts the server. An app that opens its own port also restarts at each change. Windows always uses a restart.
 - Data in memory, such as a `memory` cache or a static variable, starts empty after each change.

@@ -60,8 +60,14 @@ Future<void> main(List<String> args, [Object? message]) {
 
   /// True when the dox_core that the project [root] uses has `LiveServer`.
   static bool hasLiveServer(String root) {
+    return coreHas(root, 'isolate/live_server.dart') ?? false;
+  }
+
+  /// True when the dox_core that the project [root] uses has [file] in its
+  /// `lib/`. Null when there is no package config that dox can read.
+  static bool? coreHas(String root, String file) {
     File? config = _packageConfig(root);
-    if (config == null) return false;
+    if (config == null) return null;
     try {
       Map<String, dynamic> json =
           jsonDecode(config.readAsStringSync()) as Map<String, dynamic>;
@@ -71,14 +77,12 @@ Future<void> main(List<String> args, [Object? message]) {
         // the two paths may end with a `/` or not
         Uri folder = config.uri.resolve('${package['rootUri']}/');
         Uri lib = folder.resolve('${package['packageUri'] ?? 'lib'}/');
-        return File.fromUri(
-          lib.resolve('isolate/live_server.dart').normalizePath(),
-        ).existsSync();
+        return File.fromUri(lib.resolve(file).normalizePath()).existsSync();
       }
+      return false;
     } on Object {
-      // no package config that dox can read: start the server as before
+      return null;
     }
-    return false;
   }
 
   /// When `dart pub get` last changed the packages of the project [root].
