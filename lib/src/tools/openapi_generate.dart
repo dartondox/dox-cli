@@ -2,6 +2,7 @@ import 'dart:io';
 
 import '../utils/run_script.dart';
 import '../utils/utils.dart';
+import 'live_reload.dart';
 
 /// `dox openapi:generate [dir]`: writes `openapi.json` and `openapi.yaml`
 /// (default `storage/openapi`). It runs the app's `bin/openapi.dart`, or a
@@ -11,7 +12,7 @@ Future<void> openApiGenerate(List<String> args) async {
     'openapi:generate',
     args,
     '''
-  await Dox().writeOpenApi(args.isEmpty ? 'storage/openapi' : args.first);''',
+  await Dox().writeOpenApi(args.isEmpty ? 'storage/openapi' : args.first$_types);''',
     own: 'bin/openapi.dart',
   );
 }
@@ -40,13 +41,43 @@ Future<void> clientGenerate(List<String> args) async {
       'Give another name, or delete the file first.',
     );
   }
-  int? code = await _run('client:generate', args, '''
-  await Dox().writeClient(ClientLanguage.$language, args.first);''');
-  if (code == 0) {
-    print('Wrote $path');
-  } else if (code != null) {
-    stderr.writeln('This command needs dox_core 3.3.0 or later.');
+  if (!_hasClient) {
+    return _fail(
+      'This command needs dox_core 3.3.0 or later. '
+      'Run `dart pub upgrade dox_core`.',
+    );
   }
+  int? code = await _run('client:generate', args, '''
+  await Dox().writeClient(ClientLanguage.$language, args.first$_types);''');
+  if (code != 0) return;
+  print('Wrote $path');
+  if (!File(_registry).existsSync()) {
+    stderr.writeln(
+      'The client has no types, because $_registry is missing. '
+      'Run `dox build_runner:build`, then this command again.',
+    );
+  }
+}
+
+/// The types that dox_builder found in the code of the app.
+const String _registry = 'lib/generated/openapi.g.dart';
+
+/// False when the dox_core of the app is too old for a client. Without a
+/// package config, `dart run` says what is wrong.
+bool get _hasClient {
+  return LiveReload.coreHas(
+        Directory.current.path,
+        'openapi/client/client_generator.dart',
+      ) ??
+      true;
+}
+
+/// The argument for the types, so an app needs no `openApi:` in its config.
+/// An older dox_core does not have it.
+String get _types {
+  return _hasClient && File(_registry).existsSync()
+      ? ', registry: openApiRegistry'
+      : '';
 }
 
 /// A line at the top of each client that dox_core made.
@@ -84,13 +115,16 @@ Future<int?> _run(
 
 /// The script that runs [body] in the app [package].
 String scriptSource(String command, String package, String body) {
+  String types = body.contains('openApiRegistry')
+      ? "import 'package:$package/generated/openapi.g.dart';\n"
+      : '';
   return '''
 // Made by `dox $command`. Do not edit, it is written again each time.
 import 'dart:io';
 
 import 'package:dox_core/dox_core.dart';
 import 'package:$package/config/app.dart';
-
+$types
 Future<void> main(List<String> args) async {
   Dox().initialize(appConfig);
 $body

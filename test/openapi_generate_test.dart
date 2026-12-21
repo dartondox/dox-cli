@@ -36,12 +36,14 @@ import 'dart:io';
 enum ClientLanguage { dart, typescript }
 class Dox {
   void initialize(String config) {}
-  Future<void> writeClient(ClientLanguage language, String path) async =>
-      File(path).writeAsStringSync('$clientMark \$language');
-  Future<void> writeOpenApi(String dir) async =>
+  Future<void> writeClient(ClientLanguage language, String path,
+          {String? registry}) async =>
+      File(path).writeAsStringSync('$clientMark \$registry \$language');
+  Future<void> writeOpenApi(String dir, {String? registry}) async =>
       File('openapi.txt').writeAsStringSync(dir);
 }
 ''');
+    write('core/lib/openapi/client/client_generator.dart', '');
     write('.dart_tool/package_config.json', '''
 {"configVersion": 2, "packages": [
   {"name": "blog", "rootUri": "../", "packageUri": "lib/", "languageVersion": "3.13"},
@@ -69,6 +71,27 @@ class Dox {
     await clientGenerate(<String>['api.js']);
     expect(exitCode, 1);
     expect(File('api.js').existsSync(), isFalse);
+  });
+
+  test('the types of the app go in with no openApi config', () async {
+    makeApp();
+    await clientGenerate(<String>['api.dart']);
+    expect(File('api.dart').readAsStringSync(), contains(' null '));
+
+    File('lib/generated/openapi.g.dart')
+      ..createSync(recursive: true)
+      ..writeAsStringSync("const String openApiRegistry = 'types';");
+    await clientGenerate(<String>['api.dart']);
+    expect(File('api.dart').readAsStringSync(), contains(' types '));
+    expect(exitCode, 0);
+  });
+
+  test('an old dox_core gives exit code 1 and no file', () async {
+    makeApp();
+    File('core/lib/openapi/client/client_generator.dart').deleteSync();
+    await clientGenerate(<String>['api.dart']);
+    expect(exitCode, 1);
+    expect(File('api.dart').existsSync(), isFalse);
   });
 
   test('a file that Dox did not make stays', () async {
