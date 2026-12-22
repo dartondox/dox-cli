@@ -56,6 +56,7 @@ class FeatureGenerator {
         existing: _existingModels(),
       );
       _checkPackages(spec);
+      _checkKeys(spec);
       _plan(spec, FeatureWriter(package), created, kept, notes);
     } on SpecException catch (error) {
       return _fail('${file.path}: $error');
@@ -118,6 +119,7 @@ class FeatureGenerator {
     for (ModelSpec model in spec.models) {
       String name = 'create_${model.table}_table';
       bool isNew = !File(_modelFile(model)).existsSync();
+      if (isNew) newModels.add(model);
       String? migration = _existingMigration(name);
       if (migration == null) {
         _checkPackageTable(model);
@@ -128,35 +130,59 @@ class FeatureGenerator {
             '${model.table}. Use another model name.',
           );
         }
-      }
-      if (isNew) {
-        newModels.add(model);
-        notes.addAll(_passwordNotes(model));
+        if (migration == null && !isNew) {
+          // a second CREATE TABLE would stop each migration after it
+          notes.add(
+            'No migration for the table ${model.table} was found. If the '
+            'database does not have it, make one.',
+          );
+        }
       }
       Map<String, String> files = <String, String>{
-        migration ?? 'db/migration/${migrationTimestamp(time)}_$name.dart':
-            writer.migration(model),
+        if (migration != null)
+          migration: ''
+        else if (isNew)
+          'db/migration/${migrationTimestamp(time)}_$name.dart': writer
+              .migration(model),
         ...writer.files(model),
       };
       if (migration == null) time = time.add(const Duration(seconds: 1));
-      List<String> there = <String>[
-        for (String path in files.keys)
-          if (File(path).existsSync()) path,
-      ];
-      if (there.length < files.length) _checkKept(model, there);
       for (MapEntry<String, String> file in files.entries) {
-        if (there.contains(file.key)) {
+        if (File(file.key).existsSync()) {
           kept.add(file.key);
         } else {
           created[file.key] = file.value;
         }
       }
+      if (created.containsKey(_controllerFile(model.name)) && model.writes) {
+        notes.addAll(_passwordNotes(model));
+      }
     }
     for (ModelSpec model in spec.models) {
-      if (newModels.contains(model)) continue;
-      if (model.children.any(newModels.contains)) _checkColumns(model);
+      Iterable<String> paths = writer.files(model).keys;
+      bool isPart = paths.any(created.containsKey);
+      if (newModels.contains(model)) {
+        for (String path in paths) {
+          if (!kept.contains(path)) continue;
+          throw SpecException(
+            '$path is there, but the model ${model.name} is not. '
+            'Use another model name, or move the file.',
+          );
+        }
+        _checkOldMigration(model, kept);
+        notes.addAll(_missingParentChecks(model, writer, newModels));
+        continue;
+      }
+      if (isPart || model.children.any(newModels.contains)) {
+        _checkColumns(model);
+      }
+      if (isPart) _checkOldCode(model, kept, newModels);
       notes.addAll(_missingLines(model, writer, newModels));
     }
+  }
+
+  static String _controllerFile(String name) {
+    return 'lib/app/http/controllers/$name.controller.dart';
   }
 
   static String _modelFile(ModelSpec model) {
@@ -174,25 +200,83 @@ class FeatureGenerator {
     ];
   }
 
-  /// What the files of [model], which are there, need for a new child.
+  /// What the files of [model], which are there, need for the new models
+  /// and for a change in the spec.
   Iterable<String> _missingLines(
     ModelSpec model,
     FeatureWriter writer,
     Set<ModelSpec> newModels,
   ) sync* {
-    String text = File(_modelFile(model)).readAsStringSync();
-    for (ModelSpec child in model.hasMany) {
-      if (!newModels.contains(child) || text.contains(child.plural)) continue;
-      yield 'Add this to ${_modelFile(model)}:\n${writer.relation(model, child)}';
+    String path = _modelFile(model);
+    String text = File(path).readAsStringSync();
+    for (FieldSpec field in model.fields) {
+      if (_hasWord(text, field.variable)) continue;
+      yield '$path has no ${field.variable}. Add it there, in the DTO and in '
+          'the controller, and make a migration for the column.';
     }
-    File controller = File(
-      'lib/app/http/controllers/${model.name}.controller.dart',
+    for (ParentSpec parent in model.belongsTo) {
+      String import = writer.modelImport(parent.name);
+      if (!_hasWord(text, parent.keyVariable)) {
+        yield 'Add this to $path, and ${parent.keyVariable} to the DTO and '
+            'the controller:\n$import\n\n${writer.key(parent)}\n\n'
+            '${writer.parentRelation(parent)}\n'
+            'Make a migration that adds the column to ${model.table}. Until '
+            'then, the tests of ${parent.name} fail:\n'
+            '${writer.keyColumn(parent)}';
+      }
+    }
+    for (ModelSpec child in model.hasMany) {
+      if (_hasWord(text, child.plural)) continue;
+      yield 'Add this to $path:\n${writer.modelImport(child.name)}\n\n'
+          '${writer.relation(model, child)}';
+    }
+    File routes = File('lib/routes/${model.name}.dart');
+    if (routes.existsSync()) {
+      String code = routes.readAsStringSync();
+      for (String action in model.actions) {
+        if (_hasWord(code, action)) continue;
+        yield '${routes.path} has no route for $action. Add it there and in '
+            'the controller.';
+      }
+    }
+    yield* _missingChecks(
+      model.name,
+      writer.newDeleteChecks(
+        model.name,
+        model.variable,
+        model.children,
+        newModels,
+      ),
     );
-    if (!model.actions.contains('destroy') || !controller.existsSync()) return;
-    String checks = writer.newDeleteChecks(model, newModels);
-    if (checks.isEmpty) return;
-    yield 'Add this to destroy() in ${controller.path}, or a delete with '
-        'children answers 500:\n$checks';
+  }
+
+  /// The same for a parent of [model] that is only in the app.
+  Iterable<String> _missingParentChecks(
+    ModelSpec model,
+    FeatureWriter writer,
+    Set<ModelSpec> newModels,
+  ) sync* {
+    for (ParentSpec parent in model.belongsTo) {
+      if (parent.model != null) continue;
+      yield* _missingChecks(
+        parent.name,
+        writer.newDeleteChecks(parent.name, parent.variable, <ModelSpec>[
+          model,
+        ], newModels),
+      );
+    }
+  }
+
+  Iterable<String> _missingChecks(String name, String checks) sync* {
+    File controller = File(_controllerFile(name));
+    if (checks.isEmpty || !controller.existsSync()) return;
+    if (!controller.readAsStringSync().contains('.delete()')) return;
+    yield 'Add this to ${controller.path}, before the delete. Without it, a '
+        'delete of a row with children answers 500:\n$checks';
+  }
+
+  static bool _hasWord(String text, String word) {
+    return RegExp('\\b$word\\b').hasMatch(text);
   }
 
   /// A package and the app can not make the same table.
@@ -248,42 +332,48 @@ class FeatureGenerator {
     }
   }
 
-  /// New files next to old ones work only when the old ones have the
-  /// fields of the spec. [there] has the files of [model] that exist.
-  void _checkKept(ModelSpec model, List<String> there) {
-    String modelFile = _modelFile(model);
-    if (there.contains(modelFile)) {
-      _checkColumns(model);
-    } else {
-      for (String path in there) {
-        if (_isMigration(path)) continue;
-        throw SpecException(
-          '$path is there, but the model ${model.name} is not. '
-          'Use another model name, or move the file.',
-        );
-      }
-    }
-    for (String path in there) {
-      bool isModel = path == modelFile;
-      bool isCode = isModel || path.endsWith('.dto.dart');
-      if (!isCode && !_isMigration(path)) continue;
-      String text = File(path).readAsStringSync();
-      for (String word in <String>[
-        for (ParentSpec parent in model.belongsTo)
-          isCode ? parent.keyVariable : parent.key,
-        for (FieldSpec field in model.fields)
-          isCode ? field.variable : field.name,
-        if (isModel) ...<String>[
-          for (ParentSpec parent in model.belongsTo) parent.variable,
-          for (ModelSpec child in model.hasMany) child.plural,
-        ],
-      ]) {
-        if (RegExp('\\b$word\\b').hasMatch(text)) continue;
-        throw SpecException(
-          '$path is there, but it has no $word. Add it to that file, or '
-          'remove it from the spec.',
-        );
-      }
+  /// A new model next to an old migration needs the columns there.
+  void _checkOldMigration(ModelSpec model, List<String> kept) {
+    String? path = _existingMigration('create_${model.table}_table');
+    if (path == null || !kept.contains(path)) return;
+    _checkWords(path, <String>[
+      for (ParentSpec parent in model.belongsTo) parent.key,
+      for (FieldSpec field in model.fields) field.name,
+    ]);
+  }
+
+  /// New files next to an old model or DTO compile only when the old ones
+  /// have the fields of the spec. The columns can come from many
+  /// migrations, so the model decides. For a new parent there is a note.
+  void _checkOldCode(
+    ModelSpec model,
+    List<String> kept,
+    Set<ModelSpec> newModels,
+  ) {
+    List<ParentSpec> parents = <ParentSpec>[
+      for (ParentSpec parent in model.belongsTo)
+        if (!newModels.contains(parent.model)) parent,
+    ];
+    List<String> words = <String>[
+      for (ParentSpec parent in parents) parent.keyVariable,
+      for (FieldSpec field in model.fields) field.variable,
+    ];
+    _checkWords(_modelFile(model), <String>[
+      ...words,
+      for (ParentSpec parent in parents) parent.variable,
+    ]);
+    String dto = 'lib/app/dtos/save_${model.name}/save_${model.name}.dto.dart';
+    if (kept.contains(dto)) _checkWords(dto, words);
+  }
+
+  void _checkWords(String path, List<String> words) {
+    String text = File(path).readAsStringSync();
+    for (String word in words) {
+      if (_hasWord(text, word)) continue;
+      throw SpecException(
+        '$path is there, but it has no $word. Add it to that file, or '
+        'remove it from the spec.',
+      );
     }
   }
 
@@ -312,14 +402,36 @@ class FeatureGenerator {
       String name = entity.uri.pathSegments.lastWhere(_isNotEmpty);
       File file = File('${entity.path}/$name.model.dart');
       if (!file.existsSync()) continue;
+      String text = file.readAsStringSync();
       // the ORM uses the snake name for a model with no `table`
-      models[name] =
-          table.firstMatch(file.readAsStringSync())?.group(1) ?? name;
+      models[name] = table.firstMatch(text)?.group(1) ?? name;
     }
     return models;
   }
 
   static bool _isNotEmpty(String text) => text.isNotEmpty;
+
+  /// A `belongs_to` makes a number that points to `id`.
+  void _checkKeys(FeatureSpec spec) {
+    RegExp other = RegExp(
+      r'''@DoxModel\([^)]*\b(primaryKey:\s*['"](?!id['"])|primaryKeyType:\s*(?!int\b))''',
+    );
+    for (ModelSpec model in spec.models) {
+      for (String name in <String>[
+        model.name,
+        for (ParentSpec parent in model.belongsTo) parent.name,
+      ]) {
+        File file = File('lib/app/models/$name/$name.model.dart');
+        if (!file.existsSync() || !other.hasMatch(file.readAsStringSync())) {
+          continue;
+        }
+        throw SpecException(
+          '${model.name}: the primary key of $name must be a number with the '
+          'name id.',
+        );
+      }
+    }
+  }
 
   /// The code must compile, so the packages that it imports must be there.
   void _checkPackages(FeatureSpec spec) {

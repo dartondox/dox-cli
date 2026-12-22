@@ -105,15 +105,15 @@ The command stops if Dart or Dox already uses a name, like a model `session` or 
 
 A delete answers 409 if a child in the spec still needs the row.
 
-An update replaces all the fields. A field that is not in the body gets its default or no value. A `hidden` field keeps its old value, because the client can not see it.
+An update replaces all the fields. A field that is not in the body gets its default or no value. A `hidden` field with `nullable` or a default keeps its old value, because the client can not see it. A `hidden` field with none of these must be in each update.
 
-`index` and `show` also give the parents. If the parent is `user` and the routes are open, everyone can read the fields of the user that are not hidden. `auth` makes sure that there is a user. It does not check who owns the row.
+`index` and `show` also give the parents, and `show` gives the children. Open routes leave out a model of the spec that has `auth: true`. A parent that is only in the app is not left out. If this parent is `user` and the routes are open, everyone can read the fields of the user that are not hidden. `auth` makes sure that there is a user. It does not check who owns the row.
 
 A field with the name `password` is saved as plain text. Use `Hash.makeAsync` in the controller.
 
-The command never changes your code. It only writes `db/migration/migrations.dart` again, which is a generated list. To add a model, put it in the spec and run the command again. If a parent is there already, the command prints the lines that you must add to it. If you change a field in the spec, change the code and add a migration yourself.
+The command never changes your code. It only writes `db/migration/migrations.dart` again, which is a generated list. To add a model, put it in the spec and run the command again. If an old model needs a change for the new one, the command prints the lines that you must add. If you change a field in the spec, change the code and add a migration yourself.
 
-The tests use the database of `.env`. They delete the rows that they make. If a `unique` field has less than 10000 possible values, the tests make no rows for the model.
+The tests use the database of `.env`. They delete the rows that they make. The tests make no rows for a model if a required parent is not in the spec, or if a `unique` field has less than 10000 possible values.
 
 ## Documentation
 

@@ -43,7 +43,7 @@ ${usesStamp ? '  String stamp = DateTime.now().microsecondsSinceEpoch.toRadixStr
 $makers  });
 
   tearDownAll(() async {
-${_parentLines(parents.reversed, '    await {name}.delete();\n')}    await client.close();
+${_parentLines(parents.reversed, '    await {name}.forceDelete();\n')}    await client.close();
   });
 
 $tests}
@@ -170,7 +170,7 @@ $calls  });
         );
       } else {
         tests.writeln(
-          "    await ${model.className}().where('id', id).delete();",
+          "    await ${model.className}().where('id', id).forceDelete();",
         );
       }
       tests.writeln('  });\n');
@@ -209,23 +209,35 @@ $calls  });
   /// Changes one field, so the test fails when the update saves nothing.
   void _writeUpdate(StringBuffer tests, ModelSpec model) {
     for (FieldSpec field in model.fields) {
-      String? value = field.isHidden ? null : _other(field);
+      String? value = _other(field);
       if (value == null) continue;
-      tests.writeln(
-        '''
+      // the row has the default, which must also change
+      if (field.defaultValue != null && _isDefault(field, value)) {
+        value = _sample(field, json: true);
+        if (_isDefault(field, value)) continue;
+      }
+      tests.writeln('''
     TestResponse changed = await client.put(
       '${model.path}/\$id',
       body: <String, Object?>{...body, '${field.name}': $value},
     );
     changed.expectStatus(200);
-    expect((changed.json as Map<String, dynamic>)['${field.name}'], $value);''',
-      );
+    ${model.className}? saved = await ${model.className}().find(id);
+    expect(saved?.${field.variable}, $value);''');
       return;
     }
     tests.writeln(
       "    (await client.put('${model.path}/\$id', body: body))"
       '.expectStatus(200);',
     );
+  }
+
+  static bool _isDefault(FieldSpec field, String value) {
+    String old = field.defaultValue!;
+    num? number = num.tryParse(old);
+    return value == old ||
+        value == FeatureWriter.quote(old) ||
+        number != null && num.tryParse(value) == number;
   }
 
   /// A value that is not the one of [_sample], or null when that is not
@@ -268,7 +280,10 @@ $calls  });
         if (!field.isUnique) {
           return json ? "'2026-01-01T00:00:00Z'" : 'DateTime.utc(2026)';
         }
-        return 'DateTime.now().toUtc()${json ? '.toIso8601String()' : ''}';
+        // MySQL keeps only full seconds
+        return 'DateTime.utc(2000).add(Duration(seconds: '
+            'DateTime.now().microsecondsSinceEpoch % 2000000000))'
+            '${json ? '.toIso8601String()' : ''}';
       case 'int' || 'double':
         return _number(field);
     }

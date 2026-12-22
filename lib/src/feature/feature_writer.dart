@@ -38,15 +38,7 @@ class FeatureWriter {
   String migration(ModelSpec model) {
     StringBuffer columns = StringBuffer();
     for (ParentSpec parent in model.belongsTo) {
-      columns.write("table.foreignId('${parent.key}')");
-      if (parent.isNullable) columns.write('.nullable()');
-      columns.write(".constrained('${parent.table}')");
-      if (parent.cascades) {
-        columns.write('.cascadeOnDelete()');
-      } else if (parent.isNullable) {
-        columns.write('.nullOnDelete()');
-      }
-      columns.writeln(';');
+      columns.writeln(keyColumn(parent));
     }
     for (FieldSpec field in model.fields) {
       columns.write("table.${_columnMethod(field)}('${field.name}'");
@@ -95,7 +87,7 @@ $columns      table.timestamps();
     };
   }
 
-  String _modelImport(String name) {
+  String modelImport(String name) {
     return "import 'package:$package/app/models/$name/$name.model.dart';";
   }
 
@@ -110,21 +102,18 @@ $columns      table.timestamps();
   String _model(ModelSpec model) {
     String imports = _imports(<String>[
       "import 'package:dox_orm/dox_orm.dart';",
-      for (ParentSpec parent in model.belongsTo) _modelImport(parent.name),
-      for (ModelSpec child in model.hasMany) _modelImport(child.name),
+      for (ParentSpec parent in model.belongsTo) modelImport(parent.name),
+      for (ModelSpec child in model.hasMany) modelImport(child.name),
     ]);
     StringBuffer members = StringBuffer();
     for (ParentSpec parent in model.belongsTo) {
-      members.writeln('\n@Column()\nint? ${parent.keyVariable};');
+      members.writeln('\n${key(parent)}');
     }
     for (FieldSpec field in model.fields) {
       members.writeln('\n@Column()\n${field.dartType}? ${field.variable};');
     }
     for (ParentSpec parent in model.belongsTo) {
-      members.writeln(
-        "\n@BelongsTo(${parent.className}, foreignKey: '${parent.key}', "
-        "localKey: 'id')\n${parent.className}? ${parent.variable};",
-      );
+      members.writeln('\n${parentRelation(parent)}');
     }
     for (ModelSpec child in model.hasMany) {
       members.writeln('\n${relation(model, child)}');
@@ -144,6 +133,28 @@ class ${model.className} extends ${model.className}Generator {
   List<String> get fillable => ${_strings(<String>[for (ParentSpec parent in model.belongsTo) parent.key, for (FieldSpec field in model.fields) field.name])};
 $members}
 ''';
+  }
+
+  /// The member of a model with the id of [parent].
+  String key(ParentSpec parent) => '@Column()\nint? ${parent.keyVariable};';
+
+  /// The `@BelongsTo` member of a model for [parent].
+  String parentRelation(ParentSpec parent) {
+    return "@BelongsTo(${parent.className}, foreignKey: '${parent.key}', "
+        "localKey: 'id')\n${parent.className}? ${parent.variable};";
+  }
+
+  /// The column of [parent] in a migration.
+  String keyColumn(ParentSpec parent) {
+    StringBuffer code = StringBuffer("table.foreignId('${parent.key}')");
+    if (parent.isNullable) code.write('.nullable()');
+    code.write(".constrained('${parent.table}')");
+    if (parent.cascades) {
+      code.write('.cascadeOnDelete()');
+    } else if (parent.isNullable) {
+      code.write('.nullOnDelete()');
+    }
+    return '$code;';
   }
 
   /// The `@HasMany` member of [model] for [child].
@@ -239,23 +250,31 @@ $fields  const $className({${parameters.join(', ')}});
     String type = model.className;
     String variable = model.variable;
     List<ModelSpec> used = <ModelSpec>[];
-    String checks = _deleteChecks(model, '$variable.id', used);
+    String checks = _childChecks(
+      model.name,
+      model.children,
+      '$variable.id',
+      used,
+    );
     bool destroys = model.actions.contains('destroy');
-    String preloads = <String>[
-      for (ParentSpec parent in model.belongsTo) parent.variable,
-      for (ModelSpec child in model.hasMany) child.plural,
-    ].map(_preload).join();
+    // open routes do not show the rows of a model that needs a user
     String parents = <String>[
-      for (ParentSpec parent in model.belongsTo) parent.variable,
+      for (ParentSpec parent in model.belongsTo)
+        if (model.auth || !(parent.model?.auth ?? false)) parent.variable,
     ].map(_preload).join();
+    String children = <String>[
+      for (ModelSpec child in model.hasMany)
+        if (model.auth || !child.auth) child.plural,
+    ].map(_preload).join();
+    String preloads = '$parents$children';
     String imports = _imports(<String>[
       "import 'package:dox_core/dox_core.dart';",
       if (model.actions.contains('index') ||
           model.actions.contains('show') && preloads.isNotEmpty)
         "import 'package:dox_orm/dox_orm.dart' hide Schema;",
-      _modelImport(model.name),
+      modelImport(model.name),
       if (destroys)
-        for (ModelSpec child in used) _modelImport(child.name),
+        for (ModelSpec child in used) modelImport(child.name),
       if (model.writes)
         "import 'package:$package/app/dtos/save_${model.name}/"
             "save_${model.name}.dto.dart';",
@@ -345,22 +364,37 @@ ${methods.join('\n\n')}
     return '$code';
   }
 
-  /// The checks of a delete that need a model of [created], for a
-  /// controller that is there. Empty when there are none.
-  String newDeleteChecks(ModelSpec model, Set<ModelSpec> created) {
+  /// The checks of a delete that need a model of [created], and their
+  /// imports, for a controller that is there. Empty when there are none.
+  /// [children] belong to the model of [variable] and [name].
+  String newDeleteChecks(
+    String name,
+    String variable,
+    Iterable<ModelSpec> children,
+    Set<ModelSpec> created,
+  ) {
     List<ModelSpec> used = <ModelSpec>[];
-    String checks = _deleteChecks(model, '${model.variable}.id', used);
-    return used.any(created.contains) ? checks : '';
+    String checks = _childChecks(name, children, '$variable.id', used);
+    if (!used.any(created.contains)) return '';
+    String imports = _imports(<String>[
+      for (ModelSpec child in used) modelImport(child.name),
+    ]);
+    return '$imports\n$checks';
   }
 
   /// Code that answers 409 when the database would refuse the delete: a
   /// child is there, or a child that the delete also removes has one. [ids]
   /// is the id, or a query of ids. The models go in [used].
-  String _deleteChecks(ModelSpec model, String ids, List<ModelSpec> used) {
+  String _childChecks(
+    String name,
+    Iterable<ModelSpec> children,
+    String ids,
+    List<ModelSpec> used,
+  ) {
     StringBuffer code = StringBuffer();
     bool isQuery = ids.contains('(');
-    for (ModelSpec child in model.children) {
-      ParentSpec parent = model.parentOf(child);
+    for (ModelSpec child in children) {
+      ParentSpec parent = child.parentNamed(name);
       String rows =
           "${child.className}().${isQuery ? 'whereIn' : 'where'}"
           "('${parent.key}', $ids)";
@@ -372,7 +406,12 @@ ${methods.join('\n\n')}
 ''');
         if (!used.contains(child)) used.add(child);
       } else if (parent.cascades) {
-        String deeper = _deleteChecks(child, "$rows.select('id')", used);
+        String deeper = _childChecks(
+          child.name,
+          child.children,
+          "$rows.select('id')",
+          used,
+        );
         if (deeper.isNotEmpty && !used.contains(child)) used.add(child);
         code.write(deeper);
       }

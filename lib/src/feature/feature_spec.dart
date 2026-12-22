@@ -190,12 +190,12 @@ class ModelSpec {
 
   bool get writes => actions.contains('store') || actions.contains('update');
 
-  /// How the model `other` belongs to this one.
-  ParentSpec parentOf(ModelSpec other) {
-    for (ParentSpec parent in other.belongsTo) {
-      if (parent.name == name) return parent;
+  /// How this model belongs to the model [other].
+  ParentSpec parentNamed(String other) {
+    for (ParentSpec parent in belongsTo) {
+      if (parent.name == other) return parent;
     }
-    throw StateError('${other.name} does not belong to $name');
+    throw StateError('$name does not belong to $other');
   }
 
   /// true when a test can not make a row: a parent, or a parent of it, is

@@ -362,6 +362,115 @@ models:
       expect(await run(<String>['spec.yaml']), contains('model order is not'));
     });
 
+    test('open routes do not show a model that needs a user', () {
+      FeatureSpec spec = FeatureSpec.parse(
+        '${_model('x: int', '    has_many: [b, c]\n')}'
+        '  b:\n    fields:\n      x: int\n    belongs_to: [a]\n'
+        '    auth: true\n    has_many: [d]\n'
+        '  c:\n    fields:\n      x: int\n    belongs_to: [a]\n'
+        '  d:\n    fields:\n      x: int\n    belongs_to: [b]\n',
+      );
+      Map<String, String> code = <String, String>{
+        for (ModelSpec model in spec.models)
+          model.name: const FeatureWriter('app').files(
+            model,
+          )['lib/app/http/controllers/${model.name}.controller.dart']!,
+      };
+      expect(code['a'], contains(".preload('cs')"));
+      expect(code['a'], isNot(contains(".preload('bs')")));
+      expect(code['b'], contains(".preload('a').preload('ds')"));
+      expect(code['d'], isNot(contains('preload')));
+    });
+
+    test('says what an old child needs for a new parent', () async {
+      File('spec.yaml').writeAsStringSync(_model('x: int'));
+      await run(<String>['spec.yaml']);
+      File('spec.yaml').writeAsStringSync(
+        '${_model('x: int', '    belongs_to: [b|nullable]\n')}'
+        '  b:\n    fields:\n      x: int\n    has_many: [a]\n',
+      );
+      String out = await run(<String>['spec.yaml']);
+      expect(exitCode, 0);
+      expect(out, contains('int? bId;'));
+      expect(out, contains('B? b;'));
+      expect(out, contains("table.foreignId('b_id').nullable()"));
+    });
+
+    test('says what a parent that is not in the spec needs', () async {
+      File('spec.yaml').writeAsStringSync(_model('x: int'));
+      await run(<String>['spec.yaml']);
+      File('b.yaml').writeAsStringSync(
+        'models:\n  b:\n    fields:\n      x: int\n    belongs_to: [a]\n',
+      );
+      expect(
+        await run(<String>['b.yaml']),
+        allOf(
+          contains("await B().where('a_id', a.id).count() > 0"),
+          contains("import 'package:app/app/models/b/b.model.dart';"),
+        ),
+      );
+    });
+
+    test('an old model: later migrations, other keys, passwords', () async {
+      File model = File('lib/app/models/a/a.model.dart')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          "@DoxModel(table: 'as')\nclass A {\n@Column()\nint? x;\n"
+          '@Column()\nString? password;\n}',
+        );
+      File('db/migration/2026_01_01_000000_create_as_table.dart')
+        ..createSync(recursive: true)
+        ..writeAsStringSync("schema.create('as')");
+      File('spec.yaml')
+          .writeAsStringSync(_model('x: int\n      password: string|hidden'));
+      expect(await run(<String>['spec.yaml']), contains('as plain text'));
+      expect(exitCode, 0);
+      // no migration has the table: do not make it a second time
+      File('db/migration/2026_01_01_000000_create_as_table.dart').deleteSync();
+      expect(await run(<String>['spec.yaml']), contains('No migration for'));
+      expect(
+        Directory('db/migration')
+            .listSync()
+            .map((FileSystemEntity e) => e.path),
+        isNot(contains(endsWith('create_as_table.dart'))),
+      );
+      File('spec.yaml').writeAsStringSync(
+        _model(
+          'x: int\n      password: string|hidden\n      y: int',
+          '    routes: [index]\n',
+        ),
+      );
+      expect(await run(<String>['spec.yaml']), contains('has no y'));
+      model.writeAsStringSync("@DoxModel(table: 'as', primaryKey: 'uid')");
+      expect(await run(<String>['spec.yaml']), contains('primary key of a'));
+      expect(exitCode, 1);
+    });
+
+    test('says which route an old router does not have', () async {
+      File('spec.yaml')
+          .writeAsStringSync(_model('x: int', '    routes: [index, store]\n'));
+      await run(<String>['spec.yaml']);
+      File('spec.yaml').writeAsStringSync(_model('x: int'));
+      expect(await run(<String>['spec.yaml']), contains('route for destroy'));
+    });
+
+    test('the update test reads the row, with a value that is new', () {
+      String test(String field) {
+        return const FeatureWriter('app').files(
+          FeatureSpec.parse(_model(field)).models.single,
+        )['test/a_test.dart']!;
+      }
+
+      expect(test('x: string'), contains("expect(saved?.x, 'b')"));
+      expect(test('x: bool|default:false'), contains('expect(saved?.x, true)'));
+      expect(test('x: bool|default:true'), contains('expect(saved?.x, false)'));
+      expect(test('x: int|default:2'), contains('expect(saved?.x, 1)'));
+      expect(
+        test('x: string|in:c,d|default:d'),
+        contains("expect(saved?.x, 'c')"),
+      );
+    });
+
     test('says what an old parent needs for a new child', () async {
       File('spec.yaml').writeAsStringSync(_model('x: int'));
       await run(<String>['spec.yaml']);
@@ -374,7 +483,7 @@ models:
       expect(out, contains('List<B> bs = <B>[];'));
       expect(out, contains("B().where('a_id', a.id).count() > 0"));
       expect(out, contains('b.password is saved as plain text'));
-      expect(await run(<String>['spec.yaml']), isNot(contains('Add this')));
+      expect(await run(<String>['spec.yaml']), contains('List<B> bs'));
     });
 
     test(
