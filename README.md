@@ -51,10 +51,59 @@ dox s                        # dev server, hot reloads or restarts when a file c
 | `dox key:generate` | make a new `APP_KEY` (`--show` prints one and writes nothing; in production it asks first, `--force` skips the question) |
 | `dox env:generate` / `dox env:check` | make or check the typed env class. `env:generate` reads `.env.example`, which is in git: never put a real secret there, and read the made class before you commit it. `env:check` checks with `envExpand` off; `env:check --expand` checks with it on |
 | `dox openapi:generate [dir]` | write `openapi.json` and `openapi.yaml` |
+| `dox make:feature <spec.yaml> [--dry-run]` | write a full feature from a spec file, see [Make a feature](#make-a-feature) |
 | `dox describe [part] [--model=<name>] [--pretty]` | print the routes, models, packages and migrations of the app as JSON, for AI agents |
 | `dox route:list [--json]` | list every route of the app, without starting the server |
 
 Run `dox help` for all commands.
+
+## Make a feature
+
+`dox make:feature` reads a short spec file and writes the models, migrations, DTOs, controllers, routes and tests. The same spec always gives the same code. The OpenAPI docs come from the controllers and the DTOs.
+
+```yaml title="specs/orders.yaml"
+models:
+  customer:
+    fields:
+      name: string|trim|max:100
+      email: string|email|unique
+    has_many: [order]
+  order:
+    fields:
+      reference: string|max:50|unique
+      status: string|in:draft,paid|default:draft
+      total: double|min:0
+      note: text|nullable
+    belongs_to: [customer]
+    routes: [index, show, store]
+    auth: true
+```
+
+```bash
+dox make:feature specs/orders.yaml --dry-run   # list the files, write nothing
+dox make:feature specs/orders.yaml
+dox build_runner:build
+dart test
+```
+
+| Key | Meaning |
+| --- | --- |
+| `fields` | The fields, in snake_case. A field is a type and its rules, with `\|` between them. |
+| `belongs_to` | The parents. A parent is in the spec or in `lib/app/models`. Add `\|nullable` for an optional parent. Add `\|cascade` to delete the rows together with the parent. |
+| `has_many` | The children. Each child must be in the spec and must have the `belongs_to`. |
+| `routes` | `index`, `show`, `store`, `update` and `destroy`. The default is all of them. |
+| `auth` | `true` puts `AuthMiddleware` on all the routes of the model. This needs `dox add auth`. The default is `false`, and then the routes are open to everyone. |
+
+- Types: `string`, `text`, `int`, `bigint`, `double`, `bool` and `datetime`.
+- Rules for all types: `nullable`, `unique`, `hidden` and `default:<value>`. `hidden` keeps the field out of the JSON. A `text` field can not be `unique`, and a `datetime` field can not have a default.
+- Rules for text: `email`, `url`, `uuid`, `trim`, `in:a,b`, `min:<length>` and `max:<length>`.
+- Rules for numbers: `min:<value>` and `max:<value>`.
+
+A field is required if it has no `nullable` and no `default`.
+
+The command never changes a file that you have. To add a model, put it in the spec and run the command again. If you change a field in the spec, change the code and add a migration yourself.
+
+The tests use the database of `.env`. They delete the rows that they make.
 
 ## Documentation
 

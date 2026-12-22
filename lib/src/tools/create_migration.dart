@@ -19,7 +19,7 @@ String createMigration(String name, {bool sql = false}) {
   String snake = pascalToSnake(name.replaceAll(RegExp(r'[^\w]'), ''));
   Directory dir = migrationDirectory();
   String fileName =
-      '${_timestamp(nextMigrationTime(dir, DateTime.now()))}_$snake';
+      '${migrationTimestamp(nextMigrationTime(dir, DateTime.now()))}_$snake';
   File file = File('${dir.path}/$fileName.${sql ? 'sql' : 'dart'}');
   file.createSync(recursive: true);
   file.writeAsStringSync(sql ? _sampleSql : dartMigrationSource(snake));
@@ -69,7 +69,7 @@ DateTime nextMigrationTime(Directory dir, DateTime now) {
 }
 
 /// `2026_10_21_120000`
-String _timestamp(DateTime now) {
+String migrationTimestamp(DateTime now) {
   String two(int n) => n.toString().padLeft(2, '0');
   return '${now.year}_${two(now.month)}_${two(now.day)}_'
       '${two(now.hour)}${two(now.minute)}${two(now.second)}';

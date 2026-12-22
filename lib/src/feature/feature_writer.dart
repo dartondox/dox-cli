@@ -1,0 +1,352 @@
+import 'feature_spec.dart';
+import 'feature_test_writer.dart';
+
+/// Writes the Dart code of one model of a spec. The same spec always gives
+/// the same code.
+class FeatureWriter {
+  const FeatureWriter(this.package);
+
+  /// the name of the app package
+  final String package;
+
+  /// path => code, for every file of [model] but the migration
+  Map<String, String> files(ModelSpec model) {
+    String name = model.name;
+    return <String, String>{
+      'lib/app/models/$name/$name.model.dart': _model(model),
+      if (model.writes)
+        'lib/app/dtos/save_$name/save_$name.dto.dart': _dto(model),
+      if (model.actions.isNotEmpty) ...<String, String>{
+        'lib/app/http/controllers/$name.controller.dart': _controller(model),
+        'lib/routes/$name.dart': _router(model),
+        'test/${name}_test.dart': FeatureTestWriter(package).write(model),
+      },
+    };
+  }
+
+  /// `'text'` as Dart code
+  static String quote(String text) {
+    String safe = text
+        .replaceAll(r'\', r'\\')
+        .replaceAll("'", r"\'")
+        .replaceAll(r'$', r'\$');
+    return "'$safe'";
+  }
+
+  String migration(ModelSpec model) {
+    StringBuffer columns = StringBuffer();
+    for (ParentSpec parent in model.belongsTo) {
+      columns.write("table.foreignId('${parent.key}')");
+      if (parent.isNullable) columns.write('.nullable()');
+      columns.write(".constrained('${parent.table}')");
+      if (parent.cascades) {
+        columns.write('.cascadeOnDelete()');
+      } else if (parent.isNullable) {
+        columns.write('.nullOnDelete()');
+      }
+      columns.writeln(';');
+    }
+    for (FieldSpec field in model.fields) {
+      columns.write("table.${_columnMethod(field)}('${field.name}'");
+      if (field.type == 'string' && field.max != null) {
+        columns.write(', ${field.max}');
+      }
+      columns.write(')');
+      if (field.isNullable) columns.write('.nullable()');
+      if (field.isUnique) columns.write('.unique()');
+      columns.writeln(';');
+    }
+    return '''
+// ignore_for_file: file_names
+import 'package:dox_migration/dox_migration.dart';
+
+class Create${_pascalTable(model)}Table extends Migration {
+  @override
+  Future<void> up(Schema schema) async {
+    await schema.create('${model.table}', (Table table) {
+      table.id();
+$columns      table.timestamps();
+    });
+  }
+
+  @override
+  Future<void> down(Schema schema) async {
+    await schema.dropIfExists('${model.table}');
+  }
+}
+''';
+  }
+
+  String _pascalTable(ModelSpec model) {
+    return '${model.plural[0].toUpperCase()}${model.plural.substring(1)}';
+  }
+
+  String _columnMethod(FieldSpec field) {
+    return switch (field.type) {
+      'int' => 'integer',
+      'bigint' => 'bigInteger',
+      'bool' => 'boolean',
+      'datetime' => 'dateTime',
+      _ => field.type,
+    };
+  }
+
+  String _modelImport(String name) {
+    return "import 'package:$package/app/models/$name/$name.model.dart';";
+  }
+
+  String _imports(Iterable<String> lines) {
+    return (lines.toSet().toList()..sort()).join('\n');
+  }
+
+  String _strings(Iterable<String> names) {
+    return '<String>[${names.map(quote).join(', ')}]';
+  }
+
+  String _model(ModelSpec model) {
+    String imports = _imports(<String>[
+      "import 'package:dox_orm/dox_orm.dart';",
+      for (ParentSpec parent in model.belongsTo) _modelImport(parent.name),
+      for (ModelSpec child in model.hasMany) _modelImport(child.name),
+    ]);
+    StringBuffer members = StringBuffer();
+    for (ParentSpec parent in model.belongsTo) {
+      members.writeln('\n@Column()\nint? ${parent.keyVariable};');
+    }
+    for (FieldSpec field in model.fields) {
+      members.writeln('\n@Column()\n${field.dartType}? ${field.variable};');
+    }
+    for (ParentSpec parent in model.belongsTo) {
+      members.writeln(
+        "\n@BelongsTo(${parent.className}, foreignKey: '${parent.key}', "
+        "localKey: 'id')\n${parent.className}? ${parent.variable};",
+      );
+    }
+    for (ModelSpec child in model.hasMany) {
+      members.writeln(
+        "\n@HasMany(${child.className}, foreignKey: '${model.name}_id', "
+        "localKey: 'id')\n"
+        'List<${child.className}> ${child.plural} = <${child.className}>[];',
+      );
+    }
+    return '''
+$imports
+
+part '${model.name}.model.g.dart';
+
+@DoxModel(table: '${model.table}')
+class ${model.className} extends ${model.className}Generator {
+  @override
+  List<String> get hidden => ${_strings(<String>[for (FieldSpec field in model.fields)
+      if (field.isHidden) field.name])};
+
+  @override
+  List<String> get fillable => ${_strings(<String>[for (ParentSpec parent in model.belongsTo) parent.key, for (FieldSpec field in model.fields) field.name])};
+$members}
+''';
+  }
+
+  String _dto(ModelSpec model) {
+    String className = 'Save${model.className}';
+    bool usesDatabase =
+        model.belongsTo.isNotEmpty || model.fields.any(_isUnique);
+    StringBuffer fields = StringBuffer();
+    List<String> parameters = <String>[];
+    for (ParentSpec parent in model.belongsTo) {
+      String type = parent.isNullable ? 'int?' : 'int';
+      fields.writeln(
+        "@Exists('${parent.table}')\nfinal $type ${parent.keyVariable};\n",
+      );
+      parameters.add(
+        '${parent.isNullable ? '' : 'required '}this.${parent.keyVariable}',
+      );
+    }
+    for (FieldSpec field in model.fields) {
+      _rules(model, field).forEach(fields.writeln);
+      fields.writeln(
+        'final ${field.dartType}${field.isNullable ? '?' : ''} '
+        '${field.variable};\n',
+      );
+      String? value = field.defaultValue;
+      parameters.add(
+        value != null
+            ? 'this.${field.variable} = ${_literal(field, value)}'
+            : '${field.isRequired ? 'required ' : ''}this.${field.variable}',
+      );
+    }
+    return '''
+import 'package:dox_core/dox_core.dart';
+${usesDatabase ? "import 'package:dox_orm/dox_orm.dart' hide Schema;\n" : ''}
+part 'save_${model.name}.dto.g.dart';
+
+/// The input to create or change one ${_words(model.name)}.
+@Dto()
+class $className {
+$fields  const $className({${parameters.join(', ')}});
+
+  static const DtoSchema<$className> schema = \$${className}Dto;
+}
+''';
+  }
+
+  static bool _isUnique(FieldSpec field) => field.isUnique;
+
+  String _literal(FieldSpec field, String value) {
+    return switch (field.dartType) {
+      'String' => quote(value),
+      'double' => '${double.parse(value)}',
+      _ => value,
+    };
+  }
+
+  List<String> _rules(ModelSpec model, FieldSpec field) {
+    bool isText = field.dartType == 'String';
+    // without a max, a long text is an error of the database (a 500)
+    num? max = field.max ?? (field.type == 'string' ? 255 : null);
+    return <String>[
+      if (field.options.contains('trim')) '@Trim()',
+      if (field.options.contains('email')) '@Email()',
+      if (field.options.contains('url')) '@Url()',
+      if (field.options.contains('uuid')) '@Uuid()',
+      if (field.values.isNotEmpty)
+        '@In(<Object>[${field.values.map(quote).join(', ')}])',
+      if (field.min != null) '@${isText ? 'MinLength' : 'Min'}(${field.min})',
+      if (max != null) '@${isText ? 'MaxLength' : 'Max'}($max)',
+      if (field.isUnique) "@Unique('${model.table}', ignoreParam: 'id')",
+    ];
+  }
+
+  String _controller(ModelSpec model) {
+    String type = model.className;
+    String variable = model.variable;
+    List<ModelSpec> blockers = <ModelSpec>[
+      for (ModelSpec child in model.hasMany)
+        if (model.parentOf(child).restricts) child,
+    ];
+    bool destroys = model.actions.contains('destroy');
+    String preloads = <String>[
+      for (ParentSpec parent in model.belongsTo) parent.variable,
+      for (ModelSpec child in model.hasMany) child.plural,
+    ].map(_preload).join();
+    String parents = <String>[
+      for (ParentSpec parent in model.belongsTo) parent.variable,
+    ].map(_preload).join();
+    String imports = _imports(<String>[
+      "import 'package:dox_core/dox_core.dart';",
+      "import 'package:dox_orm/dox_orm.dart' hide Schema;",
+      _modelImport(model.name),
+      if (destroys)
+        for (ModelSpec child in blockers) _modelImport(child.name),
+      if (model.writes)
+        "import 'package:$package/app/dtos/save_${model.name}/"
+            "save_${model.name}.dto.dart';",
+    ]);
+    List<String> methods = <String>[
+      if (model.actions.contains('index'))
+        '''
+  /// List ${_words(model.table)}, newest first
+  Future<Pagination<$type>> index(DoxRequest req) async {
+    return await $type()$parents.orderBy('id', 'desc').paginate(
+      currentPage: req.integer('page', 1), perPage: 20);
+  }''',
+      if (model.actions.contains('show'))
+        preloads.isEmpty
+            ? '''
+  /// Get one ${_words(model.name)}
+  Future<$type> show($type $variable) async {
+    return $variable;
+  }'''
+            : '''
+  /// Get one ${_words(model.name)}
+  Future<$type> show(int id) async {
+    $type? $variable = await $type()$preloads.find(id);
+    if ($variable == null) throw NotFoundHttpException();
+    return $variable;
+  }''',
+      if (model.actions.contains('store'))
+        '''
+  /// Create one ${_words(model.name)}
+  @Response(201, $type)
+  Future<DoxResponse> store(Save$type body) async {
+    $type $variable = $type();
+    _fill($variable, body);
+    await $variable.save();
+    return response($variable).statusCode(201);
+  }''',
+      if (model.actions.contains('update'))
+        '''
+  /// Change one ${_words(model.name)}
+  Future<$type> update($type $variable, Save$type body) async {
+    _fill($variable, body);
+    await $variable.save();
+    return $variable;
+  }''',
+      if (destroys)
+        '''
+  /// Delete one ${_words(model.name)}
+  Future<Map<String, String>> destroy($type $variable) async {
+${<String>[for (ModelSpec child in blockers) '''
+    if (await ${child.className}().where('${model.name}_id', $variable.id).count() > 0) {
+      throw HttpStatusException(409, message: 'Delete the ${_words(child.table)} first');
+    }
+'''].join()}    await $variable.delete();
+    return <String, String>{'message': 'deleted'};
+  }''',
+      if (model.writes)
+        '''
+  void _fill($type $variable, Save$type body) {
+${<String>[for (ParentSpec parent in model.belongsTo) parent.keyVariable, for (FieldSpec field in model.fields) field.variable].map((String name) => '    $variable.$name = body.$name;\n').join()}  }''',
+    ];
+    return '''
+$imports
+
+@Inject()
+class ${type}Controller {
+${methods.join('\n\n')}
+}
+''';
+  }
+
+  static String _preload(String relation) => ".preload('$relation')";
+
+  static String _words(String name) => name.replaceAll('_', ' ');
+
+  String _router(ModelSpec model) {
+    String controller = '${model.className}Controller';
+    StringBuffer routes = StringBuffer();
+    for (MapEntry<String, String> route in const <String, String>{
+      'index': "get('/'",
+      'show': "get('/{id}'",
+      'store': "post('/'",
+      'update': "put('/{id}'",
+      'destroy': "delete('/{id}'",
+    }.entries) {
+      if (!model.actions.contains(route.key)) continue;
+      routes.writeln(
+        '    Route.${route.value}, ($controller c) => c.${route.key});',
+      );
+    }
+    String imports = _imports(<String>[
+      "import 'package:dox_core/dox_core.dart';",
+      if (model.auth) "import 'package:dox_auth/dox_auth.dart';",
+      "import 'package:$package/app/http/controllers/"
+          "${model.name}.controller.dart';",
+    ]);
+    return '''
+$imports
+
+class ${model.className}Router extends Router {
+  @override
+  String get prefix => '${model.path.substring(1)}';
+${model.auth ? '''
+
+  @override
+  List<dynamic> get middleware => <dynamic>[AuthMiddleware()];
+''' : ''}
+  @override
+  void register() {
+$routes  }
+}
+''';
+  }
+}

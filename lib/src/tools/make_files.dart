@@ -12,7 +12,7 @@ import '../utils/utils.dart';
 /// message, sets exit code 1 and writes nothing. When a write fails, it
 /// deletes the files it made, puts back the files it changed, prints one
 /// message (no stack trace) and sets exit code 1.
-bool _writeAll(Map<String, String> created, [Map<String, String>? changed]) {
+bool writeFiles(Map<String, String> created, [Map<String, String>? changed]) {
   String root = Directory.current.path;
   for (String path in created.keys) {
     if (File('$root/$path').existsSync()) {
@@ -66,7 +66,7 @@ bool _writeAll(Map<String, String> created, [Map<String, String>? changed]) {
 }
 
 bool _write(String path, String content) {
-  return _writeAll(<String, String>{path: content});
+  return writeFiles(<String, String>{path: content});
 }
 
 /// `dox make:provider Cache` makes `lib/providers/cache_provider.dart`.
@@ -253,7 +253,7 @@ final List<Command> commands = <Command>[
 
   String commandPath = 'lib/app/commands/${name}_command.dart';
   String listPath = 'lib/app/commands/commands.dart';
-  bool done = _writeAll(
+  bool done = writeFiles(
     <String, String>{
       commandPath:
           '''
@@ -354,7 +354,7 @@ bool createMail(List<String> args) {
   @override
   String? get text => 'Write your message here.';
 ''';
-  bool done = _writeAll(<String, String>{
+  bool done = writeFiles(<String, String>{
     mailPath:
         '''
 import 'package:dox_mailer/dox_mailer.dart';
