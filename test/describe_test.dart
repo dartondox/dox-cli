@@ -203,6 +203,33 @@ packages:
     },
   );
 
+  test('stale: the file of a model is deleted', () async {
+    write(
+      Describe.modelsFile,
+      '{"describe":1,"models":[{"name":"Old","file":"lib/old.dart"}]}',
+    );
+    expect((await run(<String>['models']))!['dox']['stale'], isTrue);
+    write('lib/old.dart', '');
+    write('.dart_tool/build/asset_graph.json', '');
+    expect((await run(<String>['models']))!['dox']['stale'], isFalse);
+  });
+
+  test('--model gives each model with the name', () async {
+    write(
+      Describe.modelsFile,
+      '{"describe":1,"models":[{"name":"Post","table":"a"},'
+      '{"name":"Post","table":"b"}]}',
+    );
+    expect((await run(<String>['--model=Post']))!['models'], hasLength(2));
+  });
+
+  test('a file that is not text: no output, message on stderr', () async {
+    File('lib/bad.dart').writeAsBytesSync(<int>[0xff, 0xfe, 0xff]);
+    expect(await run(<String>['routes']), isNull);
+    expect(err.toString(), contains('Could not describe the app'));
+    expect(exitCode, 1);
+  });
+
   test('wrong options and no app: exit code 1, no output', () async {
     expect(await run(<String>['tables']), isNull);
     expect(err.toString(), contains('Unknown option: tables'));

@@ -43,8 +43,17 @@ class Describe {
       'Usage: dox describe [routes|models|packages|migrations] '
       '[--model=<name>] [--pretty]';
 
-  /// Prints the JSON for [args].
+  /// Prints the JSON for [args]. An error, like a file that does not open,
+  /// goes to stderr, so stdout never has other text than JSON.
   Future<void> run(List<String> args) async {
+    try {
+      await _run(args);
+    } on Exception catch (error) {
+      _fail('Could not describe the app: $error');
+    }
+  }
+
+  Future<void> _run(List<String> args) async {
     bool pretty = false;
     String? model;
     String? part;
@@ -125,6 +134,18 @@ class Describe {
     if (built == null) return true;
     for (File file in _sources()) {
       if (file.lastModifiedSync().isAfter(built)) return true;
+    }
+    return _hasDeletedModel();
+  }
+
+  /// True when [modelsFile] has a model of a file that is not there now.
+  bool _hasDeletedModel() {
+    File file = File(modelsFile);
+    if (!file.existsSync()) return false;
+    for (RegExpMatch match in RegExp(
+      r'"file":\s*"([^"]+)"',
+    ).allMatches(file.readAsStringSync())) {
+      if (!File(match.group(1)!).existsSync()) return true;
     }
     return false;
   }
@@ -207,7 +228,7 @@ class Describe {
     return files;
   }
 
-  /// The models, or only the one with the name [only]. Null after an error.
+  /// The models, or only the ones with the name [only]. Null after an error.
   List<dynamic>? _models(String? only) {
     File file = File(modelsFile);
     List<dynamic> models = const <dynamic>[];
@@ -230,11 +251,12 @@ class Describe {
       );
     }
     if (only == null) return models;
-    for (Object? model in models) {
-      if ((model as Map<String, dynamic>)['name'] == only) {
-        return <dynamic>[model];
-      }
-    }
+    // two models in different files can have one name
+    List<dynamic> found = <dynamic>[
+      for (Object? model in models)
+        if ((model as Map<String, dynamic>)['name'] == only) model,
+    ];
+    if (found.isNotEmpty) return found;
     _fail('No model has the name $only.');
     return null;
   }
