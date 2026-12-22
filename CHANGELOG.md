@@ -1,5 +1,6 @@
 ## Unreleased
 
+- New: `dox project:upgrade` moves your app to Dox 3.3 or later. It raises the versions of the Dox packages, makes the necessary code changes, runs build_runner and `dart analyze`, and tells you what to check by hand. If your app can not get dox_core 3.3.0, the command puts `pubspec.yaml` and `pubspec.lock` back. `--dry-run` shows the plan and changes nothing.
 - New: `dox make:feature specs/orders.yaml` writes a full feature from a short spec file: models, migrations, DTOs with validation, controllers, routes and tests. The same spec always gives the same code. `--dry-run` lists the files and writes nothing. The command never changes a file that you have. The README has the format of the spec.
 - New: `dox describe` prints your app as JSON, for an AI agent. The JSON has the routes with the shape of each request and answer, the models with their relations, the Dox packages and the migrations. To get one part, give its name, for example `dox describe models`. To get one model, use `--model=Post`. The models need dox_builder 3.3.0 or later.
 - New: `dox client:generate <file>` writes a typed API client for the routes of your app. A `.dart` file is for Flutter and Dart. A `.ts` file is for TypeScript. The command does not replace a file that Dox did not make. This needs dox_core 3.3.0 or later.

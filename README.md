@@ -16,7 +16,7 @@ dart pub global activate dox
 
 If your shell can not find `dox`, add `$HOME/.pub-cache/bin` to your `PATH`.
 
-`dox update` installs the newest version with the same major version.
+`dox update` installs the newest version with the same major version. It updates only the CLI. To update your app, use [`dox project:upgrade`](#upgrade-your-app).
 
 ## Use it
 
@@ -52,6 +52,7 @@ dox s                        # dev server, hot reloads or restarts when a file c
 | `dox env:generate` / `dox env:check` | make or check the typed env class. `env:generate` reads `.env.example`, which is in git: never put a real secret there, and read the made class before you commit it. `env:check` checks with `envExpand` off; `env:check --expand` checks with it on |
 | `dox openapi:generate [dir]` | write `openapi.json` and `openapi.yaml` |
 | `dox make:feature <spec.yaml> [--dry-run]` | write a full feature from a spec file, see [Make a feature](#make-a-feature) |
+| `dox project:upgrade [--dry-run]` | move your app to a new version of Dox, see [Upgrade your app](#upgrade-your-app) |
 | `dox describe [part] [--model=<name>] [--pretty]` | print the routes, models, packages and migrations of the app as JSON, for AI agents |
 | `dox route:list [--json]` | list every route of the app, without starting the server |
 
@@ -116,6 +117,28 @@ The command never changes your code. It only writes `db/migration/migrations.dar
 The command knows only the models of the spec and their parents. If a delete also removes rows of a model that is not in the spec, look at the parents of that model yourself.
 
 The tests use the database of `.env`. They delete the rows that they make. The tests make no rows for a model if a required parent is not in the spec, or if a `unique` field has less than 10000 possible values.
+
+## Upgrade your app
+
+`dox project:upgrade` moves an app with Dox 3 to Dox 3.3 or later. Commit your work first, so that you can see each change with `git diff`.
+
+```bash
+dox update                       # the newest CLI
+cd my_app
+dox project:upgrade --dry-run    # show the plan, change nothing
+dox project:upgrade
+dart test
+```
+
+The command does these steps:
+
+1. It gets the newest versions of the Dox packages that work together, and writes them in `pubspec.yaml`. It does not change a package that comes from a path or from git.
+2. For an app with Dox 3.0 or 3.1, it adds `dox_queue_database` if the app has the tables of the database queue. It also changes the old builder name in `build.yaml`.
+3. It runs build_runner, if your app uses it.
+4. It runs `dart analyze`.
+5. It shows what you must check by hand, for example code that needs the native server.
+
+If your app can not get dox_core 3.3.0, the command puts `pubspec.yaml` and `pubspec.lock` back and gives exit code 1. If build_runner or `dart analyze` finds an error, the new versions stay and the exit code is 1. Correct the error, then run the command again.
 
 ## Documentation
 
