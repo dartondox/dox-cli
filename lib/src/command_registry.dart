@@ -19,6 +19,7 @@ import 'package:dox/src/feature/feature_generator.dart';
 import 'package:dox/src/tools/generate_key.dart';
 import 'package:dox/src/tools/help.dart';
 import 'package:dox/src/tools/openapi_generate.dart';
+import 'package:dox/src/tools/project_upgrade.dart';
 import 'package:dox/src/tools/route_list.dart';
 import 'package:dox/src/tools/server_serve.dart';
 import 'package:dox/src/tools/update_dox.dart';
@@ -226,6 +227,19 @@ class CommandRegistry {
       category: CommandCategory.system,
       function: (args) async {
         await updateDox();
+      },
+    ),
+
+    // Upgrade the app
+    CommandDefinition(
+      command: 'project:upgrade',
+      helpInfo: 'project:upgrade [--dry-run]',
+      description:
+          'Move this app to Dox ${ProjectUpgrade.target} or later: new package '
+          'versions, code changes and build_runner. --dry-run changes nothing',
+      category: CommandCategory.project,
+      function: (args) async {
+        await ProjectUpgrade().run(args);
       },
     ),
 
