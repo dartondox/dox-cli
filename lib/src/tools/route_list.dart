@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../utils/run_script.dart';
 import '../utils/utils.dart';
+import 'live_reload.dart';
 
 /// `dox route:list [--json]`: print every route of the app.
 ///
@@ -36,19 +37,51 @@ class RouteList {
       exitCode = 1;
       return;
     }
+    LoadedRoutes? loaded = await load('route:list');
+    if (loaded == null) return;
+    List<RouteRow> rows = loaded.rows;
+    if (json) {
+      print(
+        jsonEncode(<Map<String, Object?>>[
+          for (RouteRow row in rows) row.toJson(),
+        ]),
+      );
+      return;
+    }
+    print(table(rows));
+  }
+
+  /// The routes of the app, or null when they do not load. Then the
+  /// reason is on [_err], for [command], and the exit code is 1.
+  ///
+  /// With [docs], each route also has the shape of its request and its
+  /// answer, and the result has the schemas that they use.
+  Future<LoadedRoutes?> load(String command, {bool docs = false}) async {
     String root = Directory.current.path;
     String? name = appPackageName();
     if (name == null || !File('$root/lib/config/app.dart').existsSync()) {
       _err.writeln(
-        'No Dox app found here. Run `dox route:list` in the app folder '
+        'No Dox app found here. Run `dox $command` in the app folder '
         '(it needs pubspec.yaml and lib/config/app.dart).',
       );
       exitCode = 1;
-      return;
+      return null;
     }
-    File script = File('$root/.dart_tool/dox/route_list.dart');
+    String file = command.replaceAll(':', '_');
+    File script = File('$root/.dart_tool/dox/$file.dart');
     script.createSync(recursive: true);
-    script.writeAsStringSync(scriptSource(name));
+    script.writeAsStringSync(
+      scriptSource(
+        name,
+        command: command,
+        // an older dox_core can not tell the shapes of a route
+        docs:
+            docs &&
+            (LiveReload.coreHas(root, 'openapi/openapi_route_reader.dart') ??
+                true),
+        registry: File('$root/lib/generated/openapi.g.dart').existsSync(),
+      ),
+    );
     ProcessResult result = await Process.run(dartExecutable(), <String>[
       'run',
       script.path,
@@ -67,24 +100,9 @@ class RouteList {
         );
       }
       exitCode = 1;
-      return;
+      return null;
     }
-    List<Map<String, dynamic>> routes = <Map<String, dynamic>>[
-      for (Object? item in jsonDecode(data) as List<dynamic>)
-        Map<String, dynamic>.from(item as Map<dynamic, dynamic>),
-    ];
-    List<RouteRow> rows = <RouteRow>[
-      for (Map<String, dynamic> route in routes) RouteRow.fromJson(route),
-    ];
-    if (json) {
-      print(
-        jsonEncode(<Map<String, Object?>>[
-          for (RouteRow row in rows) row.toJson(),
-        ]),
-      );
-      return;
-    }
-    print(table(rows));
+    return LoadedRoutes.fromJson(jsonDecode(data) as Map<String, dynamic>);
   }
 
   /// the JSON after the last [marker] in the script output, up to the
@@ -131,9 +149,23 @@ class RouteList {
 
   /// the script that runs inside the app. It only collects raw text.
   /// [RouteRow] turns that text into short labels.
-  static String scriptSource(String package) {
+  /// With [docs] it also asks the OpenAPI reader of dox_core for the shape
+  /// of each route, so the shapes are the same as in `/openapi.json`.
+  /// [registry] is true when the app has the generated `openApiRegistry`.
+  static String scriptSource(
+    String package, {
+    String command = 'route:list',
+    bool docs = false,
+    bool registry = false,
+  }) {
+    String imports = !docs
+        ? ''
+        : '''
+import 'package:dox_core/openapi/openapi_route_reader.dart';
+import 'package:dox_openapi/dox_openapi.dart';
+${registry ? "import 'package:$package/generated/openapi.g.dart' as generated;\n" : ''}''';
     return '''
-// Made by `dox route:list`. Do not edit, it is written again each time.
+// Made by `dox $command`. Do not edit, it is written again each time.
 // ignore_for_file: type=lint
 import 'dart:convert';
 import 'dart:io';
@@ -141,12 +173,12 @@ import 'dart:io';
 import 'package:dox_core/dox_core.dart';
 import 'package:dox_core/router/route_data.dart';
 import 'package:$package/config/app.dart';
-
+$imports
 Future<void> main() async {
   Dox().initialize(appConfig);
   AppRoutes loaded = Dox().loadRoutes();
-  List<Map<String, Object?>> out = <Map<String, Object?>>[
-    for (RouteData r in loaded.routes) _route(r, r.method),
+${docs ? _docsSetup(registry) : ''}  List<Map<String, Object?>> out = <Map<String, Object?>>[
+    for (RouteData r in loaded.routes) ${docs ? '<String, Object?>{..._route(r, r.method), ..._shape(r)}' : '_route(r, r.method)'},
     for (RouteData r in loaded.fallbacks) _route(r, 'FALLBACK'),
     for (MapEntry<String, Function> m in loaded.mounts.entries)
       <String, Object?>{
@@ -160,7 +192,11 @@ Future<void> main() async {
         ],
       },
   ];
-  stdout.writeln('$marker\${jsonEncode(out)}');
+  Map<String, Object?> result = <String, Object?>{
+    'routes': out,
+    ${docs ? "'schemas': reader.config.registry.schemas," : ''}
+  };
+  stdout.writeln('$marker\${jsonEncode(result)}');
   await stdout.flush();
   // a config may open a connection that keeps the process alive
   exit(0);
@@ -193,7 +229,76 @@ Map<String, Object?> _route(RouteData r, String method) {
 String _text(Object? item) {
   return item is Function ? item.toString() : '\${item.runtimeType}';
 }
+${docs ? _shapeSource : ''}''';
+  }
+
+  /// The reader takes the registry of the app config, else the generated
+  /// one, like `Dox().writeOpenApi`.
+  static String _docsSetup(bool registry) {
+    String fallback = registry
+        ? 'generated.openApiRegistry'
+        : 'config.registry';
+    return '''
+  OpenApiConfig config = Dox().config.openApi;
+  reader = OpenApiRouteReader(
+    OpenApiConfig(
+      securityByMiddleware: config.securityByMiddleware,
+      registry: config.registry.operations.isEmpty
+          ? $fallback
+          : config.registry,
+    ),
+  );
 ''';
+  }
+
+  static const String _shapeSource = r'''
+
+late OpenApiRouteReader reader;
+
+/// what the route reads and gives, from the code of its controller
+Map<String, Object?> _shape(RouteData r) {
+  if (r.isWebSocket || !PathConverter.isSupportedMethod(r.method)) {
+    return <String, Object?>{};
+  }
+  try {
+    RouteDoc? doc = reader.read(r);
+    if (doc == null) return <String, Object?>{};
+    const SchemaResolver resolver = SchemaResolver();
+    Object? request = doc.body ?? doc.query;
+    Object? answer;
+    for (MapEntry<int, ResponseDoc> entry in doc.responses.entries) {
+      if (entry.key < 200 || entry.key > 299) continue;
+      answer ??= entry.value.schema;
+    }
+    return <String, Object?>{
+      'operation': doc.operationId,
+      if (request != null) 'request': resolver.resolve(request),
+      if (request != null) 'request_in': doc.body == null ? 'query' : 'body',
+      if (answer != null) 'response': resolver.resolve(answer),
+    };
+  } catch (_) {
+    // no docs for this route: it is still in the list
+    return <String, Object?>{};
+  }
+}
+''';
+}
+
+/// the routes of an app, see [RouteList.load]
+class LoadedRoutes {
+  const LoadedRoutes(this.rows, this.schemas);
+
+  final List<RouteRow> rows;
+
+  /// name => JSON Schema, only with `docs`
+  final Map<String, dynamic> schemas;
+
+  /// from the JSON that the script prints
+  factory LoadedRoutes.fromJson(Map<String, dynamic> json) {
+    return LoadedRoutes(<RouteRow>[
+      for (Object? item in json['routes'] as List<dynamic>)
+        RouteRow.fromJson(item as Map<String, dynamic>),
+    ], json['schemas'] as Map<String, dynamic>? ?? const <String, dynamic>{});
   }
 }
 
@@ -205,6 +310,8 @@ class RouteRow {
     required this.name,
     required this.handler,
     required this.middleware,
+    this.operation,
+    this.shape = const <String, Object?>{},
   });
 
   final String method;
@@ -212,6 +319,12 @@ class RouteRow {
   final String? name;
   final String handler;
   final List<String> middleware;
+
+  /// `Class.method` when the docs know the controller, else another text
+  final String? operation;
+
+  /// `request`, `request_in` and `response`, only the ones that are known
+  final Map<String, Object?> shape;
 
   /// from one item of the script JSON. The script sends the raw
   /// `toString()` of the functions, like
@@ -231,6 +344,11 @@ class RouteRow {
         for (Object? item in json['middleware'] as List<dynamic>)
           label(item as String),
       ],
+      operation: json['operation'] as String?,
+      shape: <String, Object?>{
+        for (String key in const <String>['request', 'request_in', 'response'])
+          if (json[key] != null) key: json[key],
+      },
     );
   }
 

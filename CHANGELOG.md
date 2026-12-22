@@ -1,5 +1,6 @@
 ## Unreleased
 
+- New: `dox describe` prints your app as JSON, for an AI agent. The JSON has the routes with the shape of each request and answer, the models with their relations, the Dox packages and the migrations. To get one part, give its name, for example `dox describe models`. To get one model, use `--model=Post`. The models need dox_builder 3.3.0 or later.
 - New: `dox client:generate <file>` writes a typed API client for the routes of your app. A `.dart` file is for Flutter and Dart. A `.ts` file is for TypeScript. The command does not replace a file that Dox did not make. This needs dox_core 3.3.0 or later.
 - Changed: `dox openapi:generate` does not need `bin/openapi.dart`. If your app has this file, the command runs it.
 - New: `dox serve` shows a saved change with no restart of the server. The new code starts next to the old code, on the same port. Then the old code completes its open requests and stops. It closes a request or a stream that is open for more than 3 seconds. If the new code does not compile or does not start, the old code continues to run. This needs dox_core 3.3.0 or later. With an older dox_core, `dox serve` operates as before.

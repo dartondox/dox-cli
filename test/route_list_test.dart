@@ -143,7 +143,7 @@ void main() {
     String source = RouteList.scriptSource('blog');
     expect(source, contains("import 'package:blog/config/app.dart';"));
     expect(source, contains('Dox().loadRoutes()'));
-    expect(source, contains("'${RouteList.marker}\${jsonEncode(out)}'"));
+    expect(source, contains("'${RouteList.marker}\${jsonEncode(result)}'"));
   });
 
   group('route:list command |', () {
