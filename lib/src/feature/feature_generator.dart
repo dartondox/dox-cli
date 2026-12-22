@@ -182,7 +182,7 @@ class FeatureGenerator {
         _checkColumns(model);
       }
       if (isPart) _checkOldCode(model, kept, newModels);
-      notes.addAll(_missingLines(model, writer, newModels, linked));
+      notes.addAll(_missingLines(model, spec, writer, created, linked));
       notes.addAll(_missingParentChecks(model, writer, linked));
     }
   }
@@ -224,8 +224,9 @@ class FeatureGenerator {
   /// that is not in their code yet.
   Iterable<String> _missingLines(
     ModelSpec model,
+    FeatureSpec spec,
     FeatureWriter writer,
-    Set<ModelSpec> newModels,
+    Map<String, String> created,
     Set<ModelSpec> linked,
   ) sync* {
     String path = _modelFile(model);
@@ -241,7 +242,10 @@ class FeatureGenerator {
     }
     for (ParentSpec parent in model.belongsTo) {
       if (_hasWord(text, parent.keyVariable)) continue;
-      ModelSpec? other = parent.model;
+      List<String> failing = <String>[
+        for (ModelSpec user in spec.models)
+          if (_readsColumn(user, model, parent, created)) user.name,
+      ];
       yield <String>[
         if (hasDto)
           'Add this to $path, and ${parent.keyVariable} to the DTO and the '
@@ -256,10 +260,8 @@ class FeatureGenerator {
         if (!parent.isNullable)
           'Add ${parent.key} to each ${model.name} that a test makes, also in '
               'the tests of other models.',
-        if (other != null &&
-            newModels.contains(other) &&
-            _readsColumn(other, parent.key, model.plural, writer))
-          'Until then, the tests of ${parent.name} fail.',
+        if (failing.isNotEmpty)
+          'Until then, the tests of ${failing.join(' and ')} fail.',
       ].join('\n');
     }
     for (ModelSpec child in model.hasMany) {
@@ -315,18 +317,21 @@ class FeatureGenerator {
     );
   }
 
-  /// True when the tests of the new model [parent] run code that needs the
-  /// column [key] of its child. With `auth: true` they only test the 401.
+  /// True when the new tests of [user] run code that needs the column of
+  /// [parent] in the table of [child]. Tests that make no rows do not.
   static bool _readsColumn(
-    ModelSpec parent,
-    String key,
-    String relation,
-    FeatureWriter writer,
+    ModelSpec user,
+    ModelSpec child,
+    ParentSpec parent,
+    Map<String, String> created,
   ) {
-    String? code = writer.files(parent)[_controllerFile(parent.name)];
-    return code != null &&
-        !parent.auth &&
-        (code.contains("'$key'") || code.contains(".preload('$relation')"));
+    String? code = created[_controllerFile(user.name)];
+    if (code == null || user.auth || user.needsExisting) return false;
+    if (user == parent.model && code.contains(".preload('${child.plural}')")) {
+      return true;
+    }
+    return RegExp("\\b${child.className}\\(\\)\\.where(In)?\\('${parent.key}'")
+        .hasMatch(code);
   }
 
   /// The same for a parent of [model] that is only in the app.
@@ -355,9 +360,9 @@ class FeatureGenerator {
     String plain = _plain(code);
     bool isMissing = false;
     for (RegExpMatch check in RegExp(
-      r'await (.+)\.count\(\)',
+      r'await .+\.count\(\)',
     ).allMatches(checks)) {
-      if (!plain.contains(_plain(check[1]!))) isMissing = true;
+      if (!plain.contains(_plain(check[0]!))) isMissing = true;
     }
     if (!isMissing) return;
     yield 'Add this to ${controller.path}, before the delete. Without it, a '

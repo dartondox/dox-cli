@@ -252,10 +252,20 @@ void main() {
     write('pubspec.lock', lock('3.1.1'));
     write(
       'lib/queue.dart',
-      "var a = QueueConfig(\n  // driver: 'database',\n  driver: 'redis');",
+      "/* QueueConfig(driver: 'database') */ var a = QueueConfig(\n"
+          "  // driver: 'database',\n"
+          "  url: 'redis://a', driver: 'redis' // or driver: 'database'\n);",
     );
     await run(FakeDart('3.3.0'));
     expect(output.join('\n'), isNot(contains('Make your queue provider')));
+
+    // a URL is not a comment
+    write('pubspec.yaml', pubspec);
+    write('pubspec.lock', lock('3.1.1'));
+    write('lib/queue.dart', "QueueConfig(url: 'x://a', driver: 'database');");
+    await run(FakeDart('3.3.0'));
+    expect(output.join('\n'), contains('Make your queue provider'));
+    file('lib/queue.dart').deleteSync();
 
     // the provider and the tables are both in a part
     write('pubspec.yaml', pubspec);

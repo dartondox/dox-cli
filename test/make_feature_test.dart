@@ -459,6 +459,24 @@ models:
         // the delete of b also removes a, which can have a c
         expect(await add('', '|cascade'), contains(fails));
         expect(await add('', '|nullable'), isNot(contains(fails)));
+        expect(
+          await add(
+            '  d:\n    fields:\n      x: int\n    belongs_to: [b]\n',
+            '|nullable',
+          ),
+          isNot(contains(fails)),
+        );
+        // the tests of e and b: a delete of e also removes b
+        const String e = '    belongs_to: [e|cascade]\n';
+        expect(
+          await add('$e  e:\n    fields:\n      x: int\n'),
+          contains('the tests of e and b fail'),
+        );
+        // a test that can not make its rows
+        File('lib/app/models/u/u.model.dart')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('class U extends UGenerator {}');
+        expect(await add('    belongs_to: [u]\n'), isNot(contains(fails)));
         expect(await add('    auth: true\n'), isNot(contains(fails)));
         expect(await add('    routes: [index]\n'), isNot(contains(fails)));
       },
@@ -477,8 +495,16 @@ models:
       expect(out, contains("await A().where('c_id', c.id).count() > 0"));
       expect(out, isNot(contains('Until then')));
 
-      // with the check in the controller there is no note for it
+      // the check of another child with a similar name is not this check
       File controller = File('lib/app/http/controllers/b.controller.dart');
+      String code = controller.readAsStringSync();
+      controller.writeAsStringSync(
+        "/* await BA().where('b_id', b.id).count() */$code",
+      );
+      out = await run(<String>['spec.yaml']);
+      expect(out, contains("await A().where('b_id', b.id).count() > 0"));
+
+      // with the check in the controller there is no note for it
       controller.writeAsStringSync(
         "/* await A().where(\n'b_id', b.id,\n).count() */\n"
         '${controller.readAsStringSync()}',

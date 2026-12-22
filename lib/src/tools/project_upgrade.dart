@@ -418,12 +418,21 @@ class ProjectUpgrade {
     return utf8.decode(file.readAsBytesSync(), allowMalformed: true);
   }
 
-  /// The text without the lines that are only a comment.
+  /// The text without its comments.
   static String _code(File file) {
-    return _text(file).replaceAll(_comment, '');
+    return _text(file).replaceAllMapped(_stringOrComment, _withoutComment);
   }
 
-  static final RegExp _comment = RegExp(r'^\s*//.*$', multiLine: true);
+  /// also the strings, because a string can have `//` in it
+  static final RegExp _stringOrComment = RegExp(
+    r"'''[\s\S]*?'''|'(?:\\.|[^'\\\n])*'"
+    r'|"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"'
+    r'|//.*|/\*[\s\S]*?\*/',
+  );
+
+  static String _withoutComment(Match match) {
+    return match[0]!.startsWith('/') ? ' ' : match[0]!;
+  }
 
   static bool _isUtf8(File file) {
     try {
