@@ -216,18 +216,27 @@ class FeatureGenerator {
           'the controller, and make a migration for the column.';
     }
     for (ParentSpec parent in model.belongsTo) {
-      String import = writer.modelImport(parent.name);
-      if (!_hasWord(text, parent.keyVariable)) {
-        yield 'Add this to $path, and ${parent.keyVariable} to the DTO and '
-            'the controller:\n$import\n\n${writer.key(parent)}\n\n'
-            '${writer.parentRelation(parent)}\n'
-            'Make a migration that adds the column to ${model.table}:\n'
-            '${writer.keyColumn(parent)}'
-            '${parent.isNullable ? '' : '\nAdd ${parent.key} to the body in '
-                      'test/${model.name}_test.dart too.'}'
-            '${parent.restricts ? '\nUntil then, the tests of '
-                      '${parent.name} fail.' : ''}';
-      }
+      if (_hasWord(text, parent.keyVariable)) continue;
+      ModelSpec? other = parent.model;
+      yield <String>[
+        if (File(_controllerFile(model.name)).existsSync())
+          'Add this to $path, and ${parent.keyVariable} to the DTO and the '
+              'controller:'
+        else
+          'Add this to $path:',
+        '${writer.modelImport(parent.name)}\n',
+        '${writer.key(parent)}\n',
+        writer.parentRelation(parent),
+        'Make a migration that adds the column to ${model.table}:',
+        writer.keyColumn(parent),
+        if (!parent.isNullable)
+          'Add ${parent.key} to each ${model.name} that a test makes, also in '
+              'the tests of other models.',
+        // its routes count or load the rows by the new column
+        if (other != null &&
+            (parent.restricts || other.hasMany.contains(model)))
+          'Until then, the tests of ${parent.name} fail.',
+      ].join('\n');
     }
     for (ModelSpec child in model.hasMany) {
       if (_hasWord(text, child.plural)) continue;
@@ -238,9 +247,18 @@ class FeatureGenerator {
     if (routes.existsSync()) {
       String code = routes.readAsStringSync();
       if (model.auth && !code.contains('AuthMiddleware')) {
-        yield '${model.path} is still open to everyone. Add this to the class '
-            'in ${routes.path}:\n${FeatureWriter.authImport}\n'
-            '${FeatureWriter.authGetter}';
+        String test = 'test/${model.name}_test.dart';
+        String after = File(test).existsSync()
+            ? '\nThen delete $test and run this command again, because the '
+                  'old test has no user.'
+            : '';
+        yield _hasWord(code, 'middleware')
+            ? '${routes.path} has middleware, but no AuthMiddleware. If '
+                  '${model.path} is open to everyone, add AuthMiddleware() '
+                  'there.$after'
+            : '${model.path} is still open to everyone. Add this import to '
+                  '${routes.path}:\n${FeatureWriter.authImport}\n'
+                  'and this to the class:\n${FeatureWriter.authGetter}$after';
       }
       for (String action in model.actions) {
         if (_hasWord(code, action)) continue;

@@ -394,6 +394,29 @@ models:
       expect(out, contains('int? bId;'));
       expect(out, contains('B? b;'));
       expect(out, contains("table.foreignId('b_id').nullable()"));
+      // `/api/bs/{id}` loads the rows of a by the new column
+      expect(out, contains('Until then, the tests of b fail'));
+      expect(out, isNot(contains('to each a')));
+    });
+
+    test('says what an old child needs for a new required parent', () async {
+      const String b = '  b:\n    fields:\n      x: int\n';
+      File('spec.yaml').writeAsStringSync(_model('x: int'));
+      await run(<String>['spec.yaml']);
+      File('spec.yaml')
+          .writeAsStringSync('${_model('x: int', '    belongs_to: [b]\n')}$b');
+      String out = await run(<String>['spec.yaml']);
+      expect(out, contains('and bId to the DTO and the controller'));
+      expect(out, contains('Add b_id to each a that a test makes'));
+      expect(out, contains('Until then, the tests of b fail'));
+
+      // a model with no routes, and a parent that is only in the app
+      File('lib/app/http/controllers/a.controller.dart').deleteSync();
+      File('spec.yaml').writeAsStringSync(
+        _model('x: int', '    routes: []\n    belongs_to: [b]\n'),
+      );
+      out = await run(<String>['spec.yaml']);
+      expect(out, contains('Add this to lib/app/models/a/a.model.dart:'));
       expect(out, isNot(contains('Until then')));
     });
 
@@ -464,8 +487,24 @@ models:
           contains('/api/bs is still open to everyone'),
           contains('<dynamic>[AuthMiddleware()]'),
           contains("Remove .preload('bs')"),
+          contains('Then delete test/b_test.dart'),
         ),
       );
+      // both sides show the other one
+      File('spec.yaml').writeAsStringSync(spec(auth, ''));
+      expect(
+        await run(<String>['spec.yaml']),
+        contains("Remove .preload('a')"),
+      );
+      File route = File('lib/routes/b.dart');
+      String old = route.readAsStringSync();
+      route.writeAsStringSync('$old// middleware: Guard()');
+      File('spec.yaml').writeAsStringSync(spec('', auth));
+      expect(
+        await run(<String>['spec.yaml']),
+        allOf(contains('has middleware, but'), isNot(contains('still open'))),
+      );
+      route.writeAsStringSync(old);
       File('spec.yaml').writeAsStringSync(spec(auth, auth));
       String out = await run(<String>['spec.yaml']);
       expect(out, contains('/api/as is still open to everyone'));
