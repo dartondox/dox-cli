@@ -15,8 +15,8 @@ import 'route_list.dart';
 /// - The routes and their shapes come from a script that runs in the app,
 ///   like `dox route:list`. The other parts only read files.
 ///
-/// Only JSON goes to stdout. When the routes do not load, `routes` is null,
-/// the reason is on stderr and the exit code is 1.
+/// Only JSON goes to stdout. When the routes or the models do not load,
+/// that part is null, the reason is on stderr and the exit code is 1.
 class Describe {
   Describe({StringSink? err, RouteList? routes})
     : _err = err ?? stderr,
@@ -92,9 +92,18 @@ class Describe {
     if (part == null || part == 'packages') json['packages'] = _packages();
     if (part == null || part == 'routes') await _addRoutes(json);
     if (part == null || part == 'models') {
-      List<dynamic>? models = _models(model);
-      if (models == null) return;
-      json['models'] = models;
+      if (_modelsAreMissing()) {
+        _fail(
+          'The models are missing, because there is no $modelsFile. '
+          'Run `dox build_runner:build` and correct its errors. '
+          'The file needs dox_builder 3.3.0 or later.',
+        );
+        json['models'] = null;
+      } else {
+        List<dynamic>? models = _models(model);
+        if (models == null) return;
+        json['models'] = models;
+      }
     }
     if (part == null || part == 'migrations') {
       json['migrations'] = _migrations();
@@ -108,7 +117,9 @@ class Describe {
 
   /// If the generated files are older than the code.
   Map<String, dynamic> _state() {
-    if (!_isStale()) return const <String, dynamic>{'stale': false};
+    if (!_modelsAreMissing() && !_isStale()) {
+      return const <String, dynamic>{'stale': false};
+    }
     return const <String, dynamic>{
       'stale': true,
       'hint':
@@ -244,11 +255,6 @@ class Describe {
         );
         return null;
       }
-    } else if (_hasModels()) {
-      _err.writeln(
-        'The models are missing, because there is no $modelsFile. '
-        'It needs dox_builder 3.3.0 or later. Run `dox build_runner:build`.',
-      );
     }
     if (only == null) return models;
     // two models in different files can have one name
@@ -261,7 +267,10 @@ class Describe {
     return null;
   }
 
-  bool _hasModels() {
+  /// True when the app has models, but no [modelsFile]. A build with an
+  /// error deletes the file.
+  bool _modelsAreMissing() {
+    if (File(modelsFile).existsSync()) return false;
     for (File file in _sources()) {
       if (file.readAsStringSync().contains('@DoxModel')) return true;
     }

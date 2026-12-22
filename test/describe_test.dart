@@ -190,18 +190,22 @@ packages:
     expect((await run(<String>['models']))!['dox']['stale'], isFalse);
   });
 
-  test(
-    'no models file: a message on stderr only when there are models',
-    () async {
-      File(Describe.modelsFile).deleteSync();
-      expect((await run(<String>['models']))!['models'], isEmpty);
-      expect(err.toString(), contains('dox_builder 3.3.0'));
-      err.clear();
-      File('lib/post.model.dart').deleteSync();
-      await run(<String>['models']);
-      expect(err.toString(), isEmpty);
-    },
-  );
+  test('no models file is an error only when there are models', () async {
+    File(Describe.modelsFile).deleteSync();
+    // a build with an error deletes the file, but writes its graph
+    write('.dart_tool/build/asset_graph.json', '');
+    Map<String, dynamic> json = (await run(<String>['models']))!;
+    expect(json['models'], isNull);
+    expect(json['dox']['stale'], isTrue);
+    expect(err.toString(), contains('dox_builder 3.3.0'));
+    expect(exitCode, 1);
+    exitCode = 0;
+    err.clear();
+    File('lib/post.model.dart').deleteSync();
+    expect((await run(<String>['models']))!['models'], isEmpty);
+    expect(err.toString(), isEmpty);
+    expect(exitCode, 0);
+  });
 
   test('stale: the file of a model is deleted', () async {
     write(
