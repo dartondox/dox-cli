@@ -15,6 +15,7 @@ import 'package:dox/src/tools/create_seeder.dart';
 import 'package:dox/src/tools/create_serializer.dart';
 import 'package:dox/src/tools/describe.dart';
 import 'package:dox/src/tools/env_tools.dart';
+import 'package:dox/src/feature/feature_generator.dart';
 import 'package:dox/src/tools/generate_key.dart';
 import 'package:dox/src/tools/help.dart';
 import 'package:dox/src/tools/openapi_generate.dart';
@@ -417,6 +418,19 @@ class CommandRegistry {
       maxArgs: 1,
       function: (args) async {
         await clientGenerate(args);
+      },
+    ),
+
+    // A feature from a spec file
+    CommandDefinition(
+      command: 'make:feature',
+      helpInfo: 'make:feature <spec.yaml> [--dry-run]',
+      description:
+          'Write models, migrations, DTOs, controllers, routes and tests from '
+          'a spec file. --dry-run only lists the files',
+      category: CommandCategory.generation,
+      function: (args) async {
+        await FeatureGenerator().run(args);
       },
     ),
 

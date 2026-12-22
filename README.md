@@ -51,10 +51,71 @@ dox s                        # dev server, hot reloads or restarts when a file c
 | `dox key:generate` | make a new `APP_KEY` (`--show` prints one and writes nothing; in production it asks first, `--force` skips the question) |
 | `dox env:generate` / `dox env:check` | make or check the typed env class. `env:generate` reads `.env.example`, which is in git: never put a real secret there, and read the made class before you commit it. `env:check` checks with `envExpand` off; `env:check --expand` checks with it on |
 | `dox openapi:generate [dir]` | write `openapi.json` and `openapi.yaml` |
+| `dox make:feature <spec.yaml> [--dry-run]` | write a full feature from a spec file, see [Make a feature](#make-a-feature) |
 | `dox describe [part] [--model=<name>] [--pretty]` | print the routes, models, packages and migrations of the app as JSON, for AI agents |
 | `dox route:list [--json]` | list every route of the app, without starting the server |
 
 Run `dox help` for all commands.
+
+## Make a feature
+
+`dox make:feature` reads a short spec file and writes the models, migrations, DTOs, controllers, routes and tests. The same spec always gives the same code. The OpenAPI docs come from the controllers and the DTOs.
+
+```yaml title="specs/orders.yaml"
+models:
+  customer:
+    fields:
+      name: string|trim|max:100
+      email: string|email|unique
+    has_many: [order]
+  order:
+    fields:
+      reference: string|max:50|unique
+      status: string|in:draft,paid|default:draft
+      total: double|min:0
+      note: text|nullable
+    belongs_to: [customer]
+    routes: [index, show, store]
+    auth: true
+```
+
+```bash
+dox make:feature specs/orders.yaml --dry-run   # list the files, write nothing
+dox make:feature specs/orders.yaml
+dox build_runner:build
+dart test
+```
+
+| Key | Meaning |
+| --- | --- |
+| `fields` | The fields, in snake_case. A field is a type and its rules, with `\|` between them. |
+| `belongs_to` | The parents. A parent is in the spec or in `lib/app/models`. Add `\|nullable` for an optional parent. Add `\|cascade` to delete the rows together with the parent. |
+| `has_many` | The children. Each child must be in the spec and must have the `belongs_to`. |
+| `routes` | `index`, `show`, `store`, `update` and `destroy`. The default is all of them. |
+| `auth` | `true` puts `AuthMiddleware` on all the routes of the model. This needs `dox add auth`. The default is `false`, and then the routes are open to everyone. |
+
+- Types: `string`, `text`, `int`, `bigint`, `double`, `bool` and `datetime`.
+- Rules for all types: `nullable`, `unique`, `hidden` and `default:<value>`. `hidden` keeps the field out of the JSON. A `text`, a `bool` and a field with `in` can not be `unique`. A `datetime` field can not have a default.
+- Rules for text: `email`, `url`, `uuid`, `trim`, `in:a,b`, `min:<length>` and `max:<length>`.
+- Rules for numbers: `min:<value>` and `max:<value>`.
+
+A field is required if it has no `nullable` and no `default`.
+
+The command stops if Dart or Dox already uses a name, like a model `session` or a field `first`.
+
+A delete answers 409 if a child in the spec still needs the row.
+
+An update replaces all the fields. A field that is not in the body gets its default or no value. A `hidden` field with `nullable` or a default keeps its old value, because the client can not see it. A `hidden` field with none of these must be in each update.
+
+`index` and `show` also give the parents, and `show` gives the children. Open routes leave out a model of the spec that has `auth: true`. A parent that is only in the app is not left out. If this parent is `user` and the routes are open, everyone can read the fields of the user that are not hidden. `auth` makes sure that there is a user. It does not check who owns the row.
+
+A field with the name `password` is saved as plain text. Use `Hash.makeAsync` in the controller.
+
+The command never changes your code. It only writes `db/migration/migrations.dart` again, which is a generated list. To add a model, put it in the spec and run the command again. If an old model needs a change for the new one, the command prints the lines that you must add. If you change a field in the spec, change the code and add a migration yourself. If you set `auth: true` for an old model, its routes stay open until you add the lines that the command prints.
+
+The command knows only the models of the spec and their parents. If a delete also removes rows of a model that is not in the spec, look at the parents of that model yourself.
+
+The tests use the database of `.env`. They delete the rows that they make. The tests make no rows for a model if a required parent is not in the spec, or if a `unique` field has less than 10000 possible values.
 
 ## Documentation
 
