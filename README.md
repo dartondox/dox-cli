@@ -133,12 +133,16 @@ dart test
 The command does these steps:
 
 1. It gets the newest versions of the Dox packages that work together, and writes them in `pubspec.yaml`. It does not change a package that comes from a path or from git.
-2. For an app with Dox 3.0 or 3.1, it adds `dox_queue_database` if the app has the tables of the database queue. It also changes the old builder name in `build.yaml`.
+2. For an app with Dox 3.0 or 3.1, it adds `dox_queue_database` if the app has the tables of the database queue, and changes the provider and the migration of the queue. If it does not find the provider, it tells you. It also changes the old builder name in `build.yaml`.
 3. It runs build_runner, if your app uses it.
 4. It runs `dart analyze`.
 5. It shows what you must check by hand, for example code that needs the native server.
 
 If your app can not get dox_core 3.3.0, the command puts `pubspec.yaml` and `pubspec.lock` back and gives exit code 1. If build_runner or `dart analyze` finds an error, the new versions stay and the exit code is 1. Correct the error, then run the command again.
+
+If you stop the command before it is complete, put your files back with git and start again.
+
+The command does not upgrade an app in a pub workspace.
 
 ## Documentation
 

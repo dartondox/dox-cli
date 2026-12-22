@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dox/src/tools/add_package.dart';
@@ -37,7 +38,17 @@ class ProjectUpgrade {
       names: 0,
     );
     if (parsed == null) return;
-    Map<String, dynamic> dependencies = _dependencies();
+    dynamic app = _yaml(_pubspec);
+    if (app is YamlException) {
+      return _fail('pubspec.yaml has an error. Correct it first.\n$app');
+    }
+    if (app is Map && app['resolution'] == 'workspace') {
+      return _fail(
+        'This app is in a pub workspace, which this command can not upgrade. '
+        'Nothing changed.',
+      );
+    }
+    Map<String, dynamic> dependencies = _dependencies(app);
     if (!dependencies.containsKey('dox_core')) {
       return _fail(
         'No Dox app found here. Run `dox project:upgrade` in the folder of '
@@ -61,8 +72,17 @@ class ProjectUpgrade {
       for (MapEntry<String, dynamic> entry in dependencies.entries)
         if (_isDox(entry.key) && _isHosted(entry.value)) entry.key,
     ];
-    bool movesQueue =
-        !dependencies.containsKey(_queueDatabase) && _queueFiles().isNotEmpty;
+    List<File> queueFiles = dependencies.containsKey(_queueDatabase)
+        ? const <File>[]
+        : _queueFiles();
+    bool movesQueue = queueFiles.isNotEmpty;
+    List<String> notes = <String>[
+      if (movesQueue && !queueFiles.any(_hasProvider))
+        'Make your queue provider extend DatabaseQueueProvider of '
+            '$_queueDatabase. The command did not find the provider, and '
+            'without this change no job runs.',
+      if (compareVersions(before, target) < 0) ..._notes(before),
+    ];
     // dox_core from a path or git: its version is not for pub to change
     List<String> upgrade = <String>[
       'pub',
@@ -77,8 +97,22 @@ class ProjectUpgrade {
           !await _dart(<String>[...upgrade, '--dry-run'])) {
         return _fail('`dart pub upgrade` failed, see the error above.');
       }
-      _printPlan(movesQueue);
-      _printNotes(before);
+      if (packages.contains('dox_core') &&
+          !await _dart(
+            _checkArgs(app as Map, <String>[
+              for (String name in packages)
+                // pub would look for a package of another server on pub.dev
+                if (dependencies[name] is! Map) name,
+            ]),
+          )) {
+        return _fail(
+          'Your app can not get dox_core $target or later. It is not on '
+          'pub.dev yet, or the package in the error above keeps the old '
+          'version.',
+        );
+      }
+      _printPlan(queueFiles, dependencies);
+      _printNotes(notes);
       print('\nThis was a dry run. Nothing changed.');
       return;
     }
@@ -107,8 +141,8 @@ class ProjectUpgrade {
         oldLock,
         'The newest dox_core that your app can get is $after, but this '
         'upgrade needs $target or later. It is not on pub.dev yet, or a '
-        'package in pubspec.yaml keeps the old version. '
-        '`dart pub outdated` shows which one.',
+        'package keeps the old version. '
+        '`dart pub add dox_core:^$target --dry-run` shows the reason.',
       );
     }
     if (movesQueue && !await _dart(<String>['pub', 'add', _queueDatabase])) {
@@ -116,7 +150,9 @@ class ProjectUpgrade {
     }
 
     // the versions are correct, so from here on nothing goes back
-    if (movesQueue) await _moveQueue();
+    for (File file in queueFiles) {
+      await _moveQueue(file);
+    }
     _renameJobsBuilder();
     String? problem;
     if (dependencies.containsKey('build_runner') &&
@@ -125,9 +161,11 @@ class ProjectUpgrade {
           'The code generator failed. Correct the errors above, then run '
           '`dox build_runner:build`.';
     } else if (!await _dart(<String>['analyze', '--no-fatal-warnings'])) {
-      problem = 'The new version shows errors in your code. Correct them.';
+      problem =
+          '`dart analyze` found errors in your code. Correct them. An error '
+          'can also be from before the upgrade.';
     }
-    _printNotes(before);
+    _printNotes(notes);
     print('');
     if (problem != null) {
       return _fail('dox_core is now $after (before: $before). $problem');
@@ -148,70 +186,87 @@ class ProjectUpgrade {
     _fail('$message Your pubspec.yaml and pubspec.lock are as before.');
   }
 
-  void _printPlan(bool movesQueue) {
+  /// Asks pub if the app can get [target]. The other Dox packages can have
+  /// any version, because the upgrade changes them too.
+  static List<String> _checkArgs(
+    Map<dynamic, dynamic> app,
+    List<String> names,
+  ) {
+    dynamic dev = app['dev_dependencies'];
+    return <String>[
+      'pub',
+      'add',
+      '--dry-run',
+      for (String name in names)
+        '${dev is Map && dev.containsKey(name) ? 'dev:' : ''}$name:'
+            '${name == 'dox_core' ? '^$target' : 'any'}',
+    ];
+  }
+
+  void _printPlan(List<File> queueFiles, Map<String, dynamic> dependencies) {
     print('\nThen the command does this:');
-    if (movesQueue) {
+    if (queueFiles.isNotEmpty) {
       print('- Add $_queueDatabase, and use it in:');
-      for (File file in _queueFiles()) {
+      for (File file in queueFiles) {
         print('    ${_name(file)}');
       }
     }
     if (_hasOldJobsBuilder()) {
       print('- Change dox_queue:jobs to dox_builder:jobs in build.yaml');
     }
-    if (_dependencies().containsKey('build_runner')) {
+    if (dependencies.containsKey('build_runner')) {
       print('- Run build_runner');
     }
     print('- Run dart analyze');
-    print('It stops and changes nothing if dox_core $target is not available.');
   }
 
   // ---- the database queue, which moved to its own package in 3.2 ----
 
-  static final RegExp _queueProvider = RegExp(r'\bextends\s+QueueProvider\b');
-  static final RegExp _queueImport = RegExp(
-    r'''^import\s+['"]package:dox_queue/dox_queue\.dart['"];''',
-    multiLine: true,
+  static final RegExp _queueProvider = RegExp(
+    r'\bextends\s+(?:\w+\.)?QueueProvider\b',
   );
+  static final RegExp _queueTables = RegExp(r'\b(?:\w+\.)?QueueTables\.');
+  static final RegExp _import = RegExp(r'^import\s[^;]*;', multiLine: true);
+
+  static bool _hasProvider(File file) {
+    return _queueProvider.hasMatch(file.readAsStringSync());
+  }
 
   /// The files to change, or none when the app has no tables for the queue.
   List<File> _queueFiles() {
-    List<File> tables = <File>[];
-    List<File> providers = <File>[];
+    List<File> files = <File>[];
+    bool hasTables = false;
     for (File file in _sources(const <String>['lib', 'db'])) {
-      String text = file.readAsStringSync();
-      if (!_queueImport.hasMatch(text)) continue;
-      if (text.contains('QueueTables.')) {
-        tables.add(file);
-      } else if (_queueProvider.hasMatch(text)) {
-        providers.add(file);
-      }
+      bool isTables = _queueTables.hasMatch(file.readAsStringSync());
+      if (isTables) hasTables = true;
+      if (isTables || _hasProvider(file)) files.add(file);
     }
-    return tables.isEmpty ? tables : <File>[...providers, ...tables];
+    return hasTables ? files : <File>[];
   }
 
-  Future<void> _moveQueue() async {
-    for (File file in _queueFiles()) {
-      String text = file.readAsStringSync();
-      Match old = _queueImport.firstMatch(text)!;
-      file.writeAsStringSync(
-        text
-            .replaceRange(
-              old.end,
-              old.end,
-              "\nimport 'package:$_queueDatabase/$_queueDatabase.dart';",
-            )
-            .replaceAll(_queueProvider, 'extends DatabaseQueueProvider'),
-      );
-      // only the analyzer knows if the old import still has a use
-      await _dart(<String>[
-        'fix',
-        '--apply',
-        '--code=unused_import',
-        _name(file),
-      ]);
-      print('Changed ${_name(file)}');
-    }
+  Future<void> _moveQueue(File file) async {
+    String text = file
+        .readAsStringSync()
+        .replaceAll(_queueProvider, 'extends DatabaseQueueProvider')
+        .replaceAll(_queueTables, 'QueueTables.');
+    // a file with no import is a part of another one, or has an error. The
+    // analyzer shows it.
+    int end = _import.allMatches(text).lastOrNull?.end ?? 0;
+    file.writeAsStringSync(
+      text.replaceRange(
+        end,
+        end,
+        "\nimport 'package:$_queueDatabase/$_queueDatabase.dart';",
+      ),
+    );
+    // only the analyzer knows if the old import still has a use
+    await _dart(<String>[
+      'fix',
+      '--apply',
+      '--code=unused_import',
+      _name(file),
+    ]);
+    print('Changed ${_name(file)}');
   }
 
   // ---- build.yaml: the job code generator moved to dox_builder in 3.2 ----
@@ -237,11 +292,19 @@ class ProjectUpgrade {
 
   // ---- what the command can not change ----
 
-  /// Prints what a person must check, for an app that had [before]. Most
-  /// lines are there only when the app uses the changed part.
-  void _printNotes(String before) {
-    if (compareVersions(before, target) >= 0) return;
-    List<String> notes = <String>[
+  void _printNotes(List<String> notes) {
+    if (notes.isEmpty) return;
+    print('\n\x1B[33mCheck these by hand:\x1B[0m');
+    for (String note in notes) {
+      print('- $note');
+    }
+    print('All changes: https://pub.dev/packages/dox_core/changelog');
+  }
+
+  /// What a person must check, for an app that had [before]. Most lines are
+  /// there only when the app uses the changed part.
+  List<String> _notes(String before) {
+    return <String>[
       'The default server is now dox_http_server. To go back to the native '
           'server, set DOX_SERVER=native.',
       'A request with no Host header gets 400. Make sure that your health '
@@ -273,17 +336,12 @@ class ProjectUpgrade {
         ),
       ],
     ];
-    print('\n\x1B[33mCheck these by hand:\x1B[0m');
-    for (String note in notes) {
-      print('- $note');
-    }
-    print('All changes: https://pub.dev/packages/dox_core/changelog');
   }
 
   /// One note for each place that has [pattern].
   Iterable<String> _found(RegExp pattern, String note) sync* {
     for (File file in _sources(const <String>['lib', 'bin'])) {
-      List<String> lines = file.readAsLinesSync();
+      List<String> lines = const LineSplitter().convert(_text(file));
       for (int i = 0; i < lines.length; i++) {
         if (lines[i].trimLeft().startsWith('//')) continue;
         if (pattern.hasMatch(lines[i])) yield '${_name(file)}:${i + 1}: $note';
@@ -299,9 +357,11 @@ class ProjectUpgrade {
     RegExpMatch? match = RegExp(
       r'''^[ \t]*(?:export[ \t]+)?DOX_SERVER[ \t]*=[ \t]*["']?([^"'#\s]*)''',
       multiLine: true,
-    ).firstMatch(env.readAsStringSync());
+    ).firstMatch(_text(env));
     String value = match?.group(1) ?? '';
-    if (const <String>{'', 'dox', 'native'}.contains(value)) return;
+    if (const <String>{'', 'dox', 'native'}.contains(value.toLowerCase())) {
+      return;
+    }
     yield '.env: DOX_SERVER can be only dox or native. With $value, the app '
         'does not start.';
   }
@@ -323,6 +383,11 @@ class ProjectUpgrade {
     ];
     files.sort(_byPath);
     return files;
+  }
+
+  /// The text to search in, also when a character is not correct UTF-8.
+  static String _text(File file) {
+    return utf8.decode(file.readAsBytesSync(), allowMalformed: true);
   }
 
   static int _byPath(File a, File b) => a.path.compareTo(b.path);
@@ -348,8 +413,7 @@ class ProjectUpgrade {
   static String _major(String version) => version.split('.').first;
 
   /// name => value of the dependencies and the dev_dependencies
-  Map<String, dynamic> _dependencies() {
-    dynamic doc = _yaml(_pubspec);
+  static Map<String, dynamic> _dependencies(dynamic doc) {
     return <String, dynamic>{
       if (doc is Map)
         for (String key in const <String>['dependencies', 'dev_dependencies'])
@@ -367,12 +431,13 @@ class ProjectUpgrade {
     return entry is Map ? entry['version'] as String? : null;
   }
 
+  /// Null when there is no file, and a [YamlException] for an error in it.
   static dynamic _yaml(File file) {
     if (!file.existsSync()) return null;
     try {
       return loadYaml(file.readAsStringSync());
-    } on YamlException {
-      return null;
+    } on YamlException catch (error) {
+      return error;
     }
   }
 
