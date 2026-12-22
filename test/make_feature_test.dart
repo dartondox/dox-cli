@@ -416,8 +416,76 @@ models:
         _model('x: int', '    routes: []\n    belongs_to: [b]\n'),
       );
       out = await run(<String>['spec.yaml']);
+      expect(out, contains('and bId to the DTO'));
+      File('lib/app/dtos/save_a/save_a.dto.dart').deleteSync();
+      File('spec.yaml').writeAsStringSync(
+        _model('x: int\n      y: int', '    routes: []\n    belongs_to: [b]\n'),
+      );
+      out = await run(<String>['spec.yaml']);
       expect(out, contains('Add this to lib/app/models/a/a.model.dart:'));
+      expect(out, contains('has no y. Add it there, and make a migration'));
       expect(out, isNot(contains('Until then')));
+    });
+
+    test(
+      'says that the tests of a new parent fail only when they do',
+      () async {
+        Future<String> add(String b, [String options = '']) async {
+          for (String path in <String>['lib', 'db', 'test']) {
+            if (Directory(path).existsSync()) {
+              Directory(path).deleteSync(recursive: true);
+            }
+          }
+          for (String name in <String>['app', 'auth']) {
+            File('lib/config/$name.dart')
+              ..createSync(recursive: true)
+              ..writeAsStringSync('var a = AuthConfig();');
+          }
+          const String c =
+              '  c:\n    fields:\n      x: int\n    belongs_to: [a]\n';
+          File('spec.yaml').writeAsStringSync('${_model('x: int')}$c');
+          await run(<String>['spec.yaml']);
+          File('spec.yaml').writeAsStringSync(
+            '${_model('x: int', '    belongs_to: [b$options]\n')}$c'
+            '  b:\n    fields:\n      x: int\n$b',
+          );
+          return run(<String>['spec.yaml']);
+        }
+
+        File('pubspec.yaml')
+            .writeAsStringSync('  dox_auth: any\n', mode: FileMode.append);
+        const String fails = 'Until then, the tests of b fail';
+        expect(await add(''), contains(fails));
+        // the delete of b also removes a, which can have a c
+        expect(await add('', '|cascade'), contains(fails));
+        expect(await add('', '|nullable'), isNot(contains(fails)));
+        expect(await add('    auth: true\n'), isNot(contains(fails)));
+        expect(await add('    routes: [index]\n'), isNot(contains(fails)));
+      },
+    );
+
+    test('an old parent needs a check for an old child', () async {
+      const String more = '  b:\n    fields:\n      x: int\n';
+      const String c = '  c:\n    fields:\n      x: int\n    belongs_to: [b]\n';
+      File('spec.yaml').writeAsStringSync('${_model('x: int')}$more$c');
+      await run(<String>['spec.yaml']);
+      File('spec.yaml').writeAsStringSync(
+        '${_model('x: int', '    belongs_to: [b, c]\n')}$more$c',
+      );
+      String out = await run(<String>['spec.yaml']);
+      expect(out, contains("await A().where('b_id', b.id).count() > 0"));
+      expect(out, contains("await A().where('c_id', c.id).count() > 0"));
+      expect(out, isNot(contains('Until then')));
+
+      // with the check in the controller there is no note for it
+      File controller = File('lib/app/http/controllers/b.controller.dart');
+      controller.writeAsStringSync(
+        "/* await A().where(\n'b_id', b.id,\n).count() */\n"
+        '${controller.readAsStringSync()}',
+      );
+      out = await run(<String>['spec.yaml']);
+      expect(out, contains("A().where('c_id', c.id)"));
+      expect(out, isNot(contains("A().where('b_id', b.id)")));
     });
 
     test('says what a parent that is not in the spec needs', () async {

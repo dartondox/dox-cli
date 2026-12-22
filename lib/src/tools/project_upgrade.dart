@@ -77,14 +77,26 @@ class ProjectUpgrade {
         : _queueFiles();
     bool movesQueue = queueFiles.isNotEmpty;
     List<String> notes = <String>[
-      if (!dependencies.containsKey(_queueDatabase) &&
-          !queueFiles.any(_hasProvider) &&
-          (movesQueue || _usesDatabaseQueue()))
+      if (movesQueue
+          ? !queueFiles.any(_hasProvider)
+          : !dependencies.containsKey(_queueDatabase) && _usesDatabaseQueue())
         'Make your queue provider extend DatabaseQueueProvider of the '
-            'package $_queueDatabase. The command did not find the provider, and '
-            'without this change no job runs.',
+            'package $_queueDatabase'
+            '${movesQueue ? '' : ' (add it with `dart pub add`)'}. The '
+            'command did not do this, and without it no job runs.',
       if (compareVersions(before, target) < 0) ..._notes(before),
     ];
+    // before any change, because the command could not write them later
+    for (File file in <File>[
+      ...queueFiles,
+      if (_hasOldJobsBuilder()) _buildYaml,
+    ]) {
+      if (_isUtf8(file)) continue;
+      return _fail(
+        '${_name(file)} is not a UTF-8 file. Save it as UTF-8, then run this '
+        'command again. Nothing changed.',
+      );
+    }
     // dox_core from a path or git: its version is not for pub to change
     List<String> upgrade = <String>[
       'pub',
@@ -234,16 +246,19 @@ class ProjectUpgrade {
     r'''\bQueueConfig\([^;]*\bdriver:\s*['"]database['"]''',
   );
 
-  /// true for an app that made the tables of the queue by itself
+  /// true for an app with the database queue, also with its own tables
   bool _usesDatabaseQueue() {
-    for (File file in _sources(const <String>['lib'])) {
-      if (_databaseDriver.hasMatch(_text(file))) return true;
+    for (File file in _sources(const <String>['lib', 'db'])) {
+      String code = _code(file);
+      if (_databaseDriver.hasMatch(code) || _queueTables.hasMatch(code)) {
+        return true;
+      }
     }
     return false;
   }
 
   static bool _hasProvider(File file) {
-    return _queueProvider.hasMatch(_text(file));
+    return _queueProvider.hasMatch(_code(file));
   }
 
   /// The files to change, or none when the app has no tables for the queue.
@@ -251,7 +266,7 @@ class ProjectUpgrade {
     List<File> files = <File>[];
     bool hasTables = false;
     for (File file in _sources(const <String>['lib', 'db'])) {
-      bool isTables = _queueTables.hasMatch(_text(file));
+      bool isTables = _queueTables.hasMatch(_code(file));
       if (isTables) hasTables = true;
       // a part has no imports. The note tells the user what to do.
       if (_partOf.hasMatch(_text(file))) continue;
@@ -289,8 +304,7 @@ class ProjectUpgrade {
   static final RegExp _jobsBuilder = RegExp(r'\bdox_queue:jobs\b');
 
   bool _hasOldJobsBuilder() {
-    return _buildYaml.existsSync() &&
-        _jobsBuilder.hasMatch(_buildYaml.readAsStringSync());
+    return _buildYaml.existsSync() && _jobsBuilder.hasMatch(_text(_buildYaml));
   }
 
   void _renameJobsBuilder() {
@@ -402,6 +416,22 @@ class ProjectUpgrade {
   /// The text to search in, also when a character is not correct UTF-8.
   static String _text(File file) {
     return utf8.decode(file.readAsBytesSync(), allowMalformed: true);
+  }
+
+  /// The text without the lines that are only a comment.
+  static String _code(File file) {
+    return _text(file).replaceAll(_comment, '');
+  }
+
+  static final RegExp _comment = RegExp(r'^\s*//.*$', multiLine: true);
+
+  static bool _isUtf8(File file) {
+    try {
+      utf8.decode(file.readAsBytesSync());
+      return true;
+    } on FormatException {
+      return false;
+    }
   }
 
   static int _byPath(File a, File b) => a.path.compareTo(b.path);

@@ -158,6 +158,11 @@ class FeatureGenerator {
         notes.addAll(_passwordNotes(model));
       }
     }
+    Set<ModelSpec> linked = <ModelSpec>{
+      ...newModels,
+      for (ModelSpec model in spec.models)
+        if (!newModels.contains(model) && _hasNewParent(model)) model,
+    };
     for (ModelSpec model in spec.models) {
       Iterable<String> paths = writer.files(model).keys;
       bool isPart = paths.any(created.containsKey);
@@ -170,16 +175,29 @@ class FeatureGenerator {
           );
         }
         _checkOldMigration(model, kept);
-        notes.addAll(_missingParentChecks(model, writer, newModels));
+        notes.addAll(_missingParentChecks(model, writer, linked));
         continue;
       }
       if (isPart || model.children.any(newModels.contains)) {
         _checkColumns(model);
       }
       if (isPart) _checkOldCode(model, kept, newModels);
-      notes.addAll(_missingLines(model, writer, newModels));
-      notes.addAll(_missingParentChecks(model, writer, newModels));
+      notes.addAll(_missingLines(model, writer, newModels, linked));
+      notes.addAll(_missingParentChecks(model, writer, linked));
     }
+  }
+
+  /// true when the code of [model] does not have one of its parents yet
+  static bool _hasNewParent(ModelSpec model) {
+    String text = File(_modelFile(model)).readAsStringSync();
+    for (ParentSpec parent in model.belongsTo) {
+      if (!_hasWord(text, parent.keyVariable)) return true;
+    }
+    return false;
+  }
+
+  static String _dtoFile(String name) {
+    return 'lib/app/dtos/save_$name/save_$name.dto.dart';
   }
 
   static String _controllerFile(String name) {
@@ -202,24 +220,30 @@ class FeatureGenerator {
   }
 
   /// What the files of [model], which are there, need for the new models
-  /// and for a change in the spec.
+  /// and for a change in the spec. [linked] has the models with a parent
+  /// that is not in their code yet.
   Iterable<String> _missingLines(
     ModelSpec model,
     FeatureWriter writer,
     Set<ModelSpec> newModels,
+    Set<ModelSpec> linked,
   ) sync* {
     String path = _modelFile(model);
+    // a model that no route writes has no DTO, and its controller does not
+    // name the columns
+    bool hasDto = File(_dtoFile(model.name)).existsSync();
     String text = File(path).readAsStringSync();
     for (FieldSpec field in model.fields) {
       if (_hasWord(text, field.variable)) continue;
-      yield '$path has no ${field.variable}. Add it there, in the DTO and in '
-          'the controller, and make a migration for the column.';
+      yield '$path has no ${field.variable}. Add it there'
+          '${hasDto ? ', in the DTO and in the controller' : ''}, and make a '
+          'migration for the column.';
     }
     for (ParentSpec parent in model.belongsTo) {
       if (_hasWord(text, parent.keyVariable)) continue;
       ModelSpec? other = parent.model;
       yield <String>[
-        if (File(_controllerFile(model.name)).existsSync())
+        if (hasDto)
           'Add this to $path, and ${parent.keyVariable} to the DTO and the '
               'controller:'
         else
@@ -232,9 +256,9 @@ class FeatureGenerator {
         if (!parent.isNullable)
           'Add ${parent.key} to each ${model.name} that a test makes, also in '
               'the tests of other models.',
-        // its routes count or load the rows by the new column
         if (other != null &&
-            (parent.restricts || other.hasMany.contains(model)))
+            newModels.contains(other) &&
+            _readsColumn(other, parent.key, model.plural, writer))
           'Until then, the tests of ${parent.name} fail.',
       ].join('\n');
     }
@@ -286,16 +310,30 @@ class FeatureGenerator {
         model.name,
         model.variable,
         model.children,
-        newModels,
+        linked,
       ),
     );
+  }
+
+  /// True when the tests of the new model [parent] run code that needs the
+  /// column [key] of its child. With `auth: true` they only test the 401.
+  static bool _readsColumn(
+    ModelSpec parent,
+    String key,
+    String relation,
+    FeatureWriter writer,
+  ) {
+    String? code = writer.files(parent)[_controllerFile(parent.name)];
+    return code != null &&
+        !parent.auth &&
+        (code.contains("'$key'") || code.contains(".preload('$relation')"));
   }
 
   /// The same for a parent of [model] that is only in the app.
   Iterable<String> _missingParentChecks(
     ModelSpec model,
     FeatureWriter writer,
-    Set<ModelSpec> newModels,
+    Set<ModelSpec> linked,
   ) sync* {
     for (ParentSpec parent in model.belongsTo) {
       if (parent.model != null) continue;
@@ -303,7 +341,7 @@ class FeatureGenerator {
         parent.name,
         writer.newDeleteChecks(parent.name, parent.variable, <ModelSpec>[
           model,
-        ], newModels),
+        ], linked),
       );
     }
   }
@@ -311,10 +349,23 @@ class FeatureGenerator {
   Iterable<String> _missingChecks(String name, String checks) sync* {
     File controller = File(_controllerFile(name));
     if (checks.isEmpty || !controller.existsSync()) return;
-    if (!controller.readAsStringSync().contains('.delete()')) return;
+    String code = controller.readAsStringSync();
+    if (!code.contains('.delete()')) return;
+    // the checks of the other children can be there already
+    String plain = _plain(code);
+    bool isMissing = false;
+    for (RegExpMatch check in RegExp(
+      r'await (.+)\.count\(\)',
+    ).allMatches(checks)) {
+      if (!plain.contains(_plain(check[1]!))) isMissing = true;
+    }
+    if (!isMissing) return;
     yield 'Add this to ${controller.path}, before the delete. Without it, a '
         'delete of a row with children answers 500:\n$checks';
   }
+
+  /// [code] without what `dart format` can change
+  static String _plain(String code) => code.replaceAll(RegExp(r'[\s,]'), '');
 
   static bool _hasWord(String text, String word) {
     return RegExp('\\b$word\\b').hasMatch(text);
@@ -403,7 +454,7 @@ class FeatureGenerator {
       ...words,
       for (ParentSpec parent in parents) parent.variable,
     ]);
-    String dto = 'lib/app/dtos/save_${model.name}/save_${model.name}.dto.dart';
+    String dto = _dtoFile(model.name);
     if (kept.contains(dto)) _checkWords(dto, words);
   }
 
