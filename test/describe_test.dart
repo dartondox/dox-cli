@@ -234,6 +234,31 @@ packages:
     expect(exitCode, 1);
   });
 
+  test('a pub workspace has its lock file in a folder above', () async {
+    write('pubspec.lock', 'packages:\n  dox_core: {version: "3.3.0"}\n');
+    write('apps/api/pubspec.yaml', 'name: api\n');
+    write('apps/api/lib/config/app.dart', '');
+    Directory.current = Directory('apps/api');
+    expect((await run(<String>['packages']))!['packages'], hasLength(1));
+  });
+
+  test('a models file that is not JSON: null, the rest is there', () async {
+    write(Describe.modelsFile, '<<<<<<< HEAD');
+    Map<String, dynamic> json = (await run(<String>[]))!;
+    expect(json, contains('models'));
+    expect(json['models'], isNull);
+    expect(json['routes'], isEmpty);
+    expect(json, contains('migrations'));
+    expect(exitCode, 1);
+  });
+
+  test('missing models do not make the routes stale', () async {
+    File(Describe.modelsFile).deleteSync();
+    write('.dart_tool/build/asset_graph.json', '');
+    expect((await run(<String>['routes']))!['dox']['stale'], isFalse);
+    expect((await run(<String>['models']))!['dox']['stale'], isTrue);
+  });
+
   test('wrong options and no app: exit code 1, no output', () async {
     expect(await run(<String>['tables']), isNull);
     expect(err.toString(), contains('Unknown option: tables'));

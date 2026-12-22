@@ -86,7 +86,8 @@ class Describe {
       'dox': <String, dynamic>{
         'describe': format,
         'app': app,
-        if (part == null || part == 'models' || part == 'routes') ..._state(),
+        if (part == null || part == 'models' || part == 'routes')
+          ..._state(models: part != 'routes'),
       },
     };
     if (part == null || part == 'packages') json['packages'] = _packages();
@@ -101,7 +102,8 @@ class Describe {
         json['models'] = null;
       } else {
         List<dynamic>? models = _models(model);
-        if (models == null) return;
+        // no model with that name: there is nothing to print
+        if (models == null && model != null) return;
         json['models'] = models;
       }
     }
@@ -116,8 +118,9 @@ class Describe {
   }
 
   /// If the generated files are older than the code.
-  Map<String, dynamic> _state() {
-    if (!_modelsAreMissing() && !_isStale()) {
+  /// With [models], also if the models are missing.
+  Map<String, dynamic> _state({required bool models}) {
+    if (!(models && _modelsAreMissing()) && !_isStale()) {
       return const <String, dynamic>{'stale': false};
     }
     return const <String, dynamic>{
@@ -277,10 +280,21 @@ class Describe {
     return false;
   }
 
+  /// The lock file of the app. In a pub workspace it is in a folder above.
+  File? _lockFile() {
+    Directory folder = Directory.current;
+    while (true) {
+      File file = File('${folder.path}/pubspec.lock');
+      if (file.existsSync()) return file;
+      if (folder.parent.path == folder.path) return null;
+      folder = folder.parent;
+    }
+  }
+
   /// The Dox packages of the app and their versions.
   List<Map<String, String>> _packages() {
-    File lock = File('pubspec.lock');
-    if (!lock.existsSync()) return const <Map<String, String>>[];
+    File? lock = _lockFile();
+    if (lock == null) return const <Map<String, String>>[];
     Object? yaml = loadYaml(lock.readAsStringSync());
     Object? packages = yaml is Map ? yaml['packages'] : null;
     if (packages is! Map) return const <Map<String, String>>[];
