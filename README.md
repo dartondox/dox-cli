@@ -51,6 +51,7 @@ dox s                        # dev server, hot reloads or restarts when a file c
 | `dox key:generate` | make a new `APP_KEY` (`--show` prints one and writes nothing; in production it asks first, `--force` skips the question) |
 | `dox env:generate` / `dox env:check` | make or check the typed env class. `env:generate` reads `.env.example`, which is in git: never put a real secret there, and read the made class before you commit it. `env:check` checks with `envExpand` off; `env:check --expand` checks with it on |
 | `dox openapi:generate [dir]` | write `openapi.json` and `openapi.yaml` |
+| `dox describe [part] [--model=<name>] [--pretty]` | print the routes, models, packages and migrations of the app as JSON, for AI agents |
 | `dox route:list [--json]` | list every route of the app, without starting the server |
 
 Run `dox help` for all commands.

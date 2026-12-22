@@ -13,6 +13,7 @@ import 'package:dox/src/tools/make_files.dart';
 import 'package:dox/src/tools/create_factory.dart';
 import 'package:dox/src/tools/create_seeder.dart';
 import 'package:dox/src/tools/create_serializer.dart';
+import 'package:dox/src/tools/describe.dart';
 import 'package:dox/src/tools/env_tools.dart';
 import 'package:dox/src/tools/generate_key.dart';
 import 'package:dox/src/tools/help.dart';
@@ -416,6 +417,19 @@ class CommandRegistry {
       maxArgs: 1,
       function: (args) async {
         await clientGenerate(args);
+      },
+    ),
+
+    // The app as JSON
+    CommandDefinition(
+      command: 'describe',
+      helpInfo: 'describe [part] [--model=<name>] [--pretty]',
+      description:
+          'Print the app as JSON, for AI agents. '
+          'part: ${Describe.parts.join(', ')}',
+      category: CommandCategory.development,
+      function: (args) async {
+        await Describe().run(args);
       },
     ),
 
