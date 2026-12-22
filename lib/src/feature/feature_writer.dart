@@ -89,6 +89,8 @@ $columns      table.timestamps();
       'bigint' => 'bigInteger',
       'bool' => 'boolean',
       'datetime' => 'dateTime',
+      // TEXT of MySQL has 65535 bytes, a letter has at most 4
+      'text' when (field.max ?? 65535) > 16383 => 'longText',
       _ => field.type,
     };
   }
@@ -125,11 +127,7 @@ $columns      table.timestamps();
       );
     }
     for (ModelSpec child in model.hasMany) {
-      members.writeln(
-        "\n@HasMany(${child.className}, foreignKey: '${model.name}_id', "
-        "localKey: 'id')\n"
-        'List<${child.className}> ${child.plural} = <${child.className}>[];',
-      );
+      members.writeln('\n${relation(model, child)}');
     }
     return '''
 $imports
@@ -146,6 +144,13 @@ class ${model.className} extends ${model.className}Generator {
   List<String> get fillable => ${_strings(<String>[for (ParentSpec parent in model.belongsTo) parent.key, for (FieldSpec field in model.fields) field.name])};
 $members}
 ''';
+  }
+
+  /// The `@HasMany` member of [model] for [child].
+  String relation(ModelSpec model, ModelSpec child) {
+    return "@HasMany(${child.className}, foreignKey: '${model.name}_id', "
+        "localKey: 'id')\n"
+        'List<${child.className}> ${child.plural} = <${child.className}>[];';
   }
 
   String _dto(ModelSpec model) {
@@ -165,13 +170,15 @@ $members}
     }
     for (FieldSpec field in model.fields) {
       _rules(model, field).forEach(fields.writeln);
+      // a hidden field with no value keeps the old one, see `_fill`
+      bool canMiss = field.isNullable || field.isHidden && !field.isRequired;
       fields.writeln(
-        'final ${field.dartType}${field.isNullable ? '?' : ''} '
+        'final ${field.dartType}${canMiss ? '?' : ''} '
         '${field.variable};\n',
       );
       String? value = field.defaultValue;
       parameters.add(
-        value != null
+        value != null && !field.isHidden
             ? 'this.${field.variable} = ${_literal(field, value)}'
             : '${field.isRequired ? 'required ' : ''}this.${field.variable}',
       );
@@ -243,7 +250,9 @@ $fields  const $className({${parameters.join(', ')}});
     ].map(_preload).join();
     String imports = _imports(<String>[
       "import 'package:dox_core/dox_core.dart';",
-      "import 'package:dox_orm/dox_orm.dart' hide Schema;",
+      if (model.actions.contains('index') ||
+          model.actions.contains('show') && preloads.isNotEmpty)
+        "import 'package:dox_orm/dox_orm.dart' hide Schema;",
       _modelImport(model.name),
       if (destroys)
         for (ModelSpec child in used) _modelImport(child.name),
@@ -301,7 +310,7 @@ $checks    await $variable.delete();
       if (model.writes)
         '''
   void _fill($type $variable, Save$type body) {
-${<String>[for (ParentSpec parent in model.belongsTo) parent.keyVariable, for (FieldSpec field in model.fields) field.variable].map((String name) => '    $variable.$name = body.$name;\n').join()}  }''',
+${_fills(model)}  }''',
     ];
     return '''
 $imports
@@ -311,6 +320,37 @@ class ${type}Controller {
 ${methods.join('\n\n')}
 }
 ''';
+  }
+
+  /// The lines that copy the input to the model. A client can not see a
+  /// hidden field, so an update without it does not remove its value.
+  String _fills(ModelSpec model) {
+    String variable = model.variable;
+    StringBuffer code = StringBuffer();
+    for (ParentSpec parent in model.belongsTo) {
+      code.writeln(
+        '    $variable.${parent.keyVariable} = body.${parent.keyVariable};',
+      );
+    }
+    for (FieldSpec field in model.fields) {
+      String name = field.variable;
+      code.write('    $variable.$name = body.$name');
+      if (field.isHidden && !field.isRequired) {
+        code.write(' ?? $variable.$name');
+        String? value = field.defaultValue;
+        if (value != null) code.write(' ?? ${_literal(field, value)}');
+      }
+      code.writeln(';');
+    }
+    return '$code';
+  }
+
+  /// The checks of a delete that need a model of [created], for a
+  /// controller that is there. Empty when there are none.
+  String newDeleteChecks(ModelSpec model, Set<ModelSpec> created) {
+    List<ModelSpec> used = <ModelSpec>[];
+    String checks = _deleteChecks(model, '${model.variable}.id', used);
+    return used.any(created.contains) ? checks : '';
   }
 
   /// Code that answers 409 when the database would refuse the delete: a

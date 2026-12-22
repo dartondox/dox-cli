@@ -1,6 +1,7 @@
 /// Names that the generated code can not use, because the code would not
 /// compile. Made from the exports of dox_core, dox_orm, dox_auth,
-/// dox_migration and test (Dox 3.3) with the analyzer.
+/// dox_migration and test (Dox 3.3) with the analyzer. `schema` is a member
+/// of each DTO.
 class ReservedNames {
   const ReservedNames._();
 
@@ -119,7 +120,7 @@ WEB_SOCKET_ROOM_KEY WEB_SOCKET_SENDER_KEY WeakReference WebSocketHandler
 ''');
 
   static final Set<String> _members = _split('''
-addSubstitutionValues afterCommit aggregate aggregateKeys aggregateSelects
+schema addSubstitutionValues afterCommit aggregate aggregateKeys aggregateSelects
 all applyGlobalScopes avg beginTransaction cancelToken cancelWith chunk
 chunkById columnsToMap connection convertToMap count countOf create
 createdAt crossJoin cursor cursorPaginate customPreloadList dbDriver debug
@@ -167,13 +168,11 @@ withMin withSum withTrash withTrashed withoutEvents withoutGlobalScope
 withoutGlobalScopes
 ''');
 
+  // `part` or `show` are words of Dart too, but they can be a name
   static final Set<String> _words = _split('''
-abstract as assert async await base bool break case catch class const
-continue covariant default deferred do double dynamic else enum export
-extends extension external factory false final finally for get hide if
-implements import in int interface is late library mixin new null num of on
-operator part required rethrow return sealed set show static super switch
-sync this throw true try type typedef var void when while with yield
+assert bool break case catch class const continue default do double else
+enum extends false final finally for if in int is new null num rethrow
+return super switch this throw true try var void while with
 ''');
 
   static Set<String> _split(String text) =>

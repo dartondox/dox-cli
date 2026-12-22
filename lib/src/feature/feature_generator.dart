@@ -20,6 +20,7 @@ class FeatureGenerator {
   /// queue.
   static const Map<String, Set<String>> _packageTables = <String, Set<String>>{
     'dox_queue': <String>{'jobs', 'failed_jobs', 'job_batches'},
+    'dox_notification': <String>{'notifications'},
     'dox_permission': <String>{
       'permissions',
       'roles',
@@ -47,6 +48,7 @@ class FeatureGenerator {
     if (!file.existsSync()) return _fail('${file.path} is not there.');
     Map<String, String> created = <String, String>{};
     List<String> kept = <String>[];
+    List<String> notes = <String>[];
     FeatureSpec spec;
     try {
       spec = FeatureSpec.parse(
@@ -54,9 +56,11 @@ class FeatureGenerator {
         existing: _existingModels(),
       );
       _checkPackages(spec);
-      _plan(spec, FeatureWriter(package), created, kept);
+      _plan(spec, FeatureWriter(package), created, kept, notes);
     } on SpecException catch (error) {
       return _fail('${file.path}: $error');
+    } on FileSystemException catch (error) {
+      return _fail('Could not read ${error.path}: ${error.message}');
     }
     bool migrates = created.keys.any(_isMigration);
     bool dryRun = parsed.flags.contains('dry-run');
@@ -84,10 +88,13 @@ class FeatureGenerator {
     }
     for (ModelSpec model in spec.models) {
       if (model.auth || model.actions.isEmpty) continue;
-      print(
-        '\x1B[33m${model.path} is open to everyone. For users only, set '
-        '`auth: true` in ${model.name}.\x1B[0m',
+      notes.add(
+        '${model.path} is open to everyone. For users only, set '
+        '`auth: true` in ${model.name}.',
       );
+    }
+    for (String note in notes) {
+      print('\x1B[33m$note\x1B[0m');
     }
     if (dryRun) {
       print('Dry run: nothing was written.');
@@ -104,12 +111,28 @@ class FeatureGenerator {
     FeatureWriter writer,
     Map<String, String> created,
     List<String> kept,
+    List<String> notes,
   ) {
+    Set<ModelSpec> newModels = <ModelSpec>{};
     DateTime time = nextMigrationTime(migrationDirectory(), DateTime.now());
     for (ModelSpec model in spec.models) {
       String name = 'create_${model.table}_table';
+      bool isNew = !File(_modelFile(model)).existsSync();
       String? migration = _existingMigration(name);
-      if (migration == null) _checkTable(model);
+      if (migration == null) {
+        _checkPackageTable(model);
+        migration = _migrationOf(model.table);
+        if (migration != null && isNew) {
+          throw SpecException(
+            '${model.name}: $migration already makes the table '
+            '${model.table}. Use another model name.',
+          );
+        }
+      }
+      if (isNew) {
+        newModels.add(model);
+        notes.addAll(_passwordNotes(model));
+      }
       Map<String, String> files = <String, String>{
         migration ?? 'db/migration/${migrationTimestamp(time)}_$name.dart':
             writer.migration(model),
@@ -129,32 +152,98 @@ class FeatureGenerator {
         }
       }
     }
+    for (ModelSpec model in spec.models) {
+      if (newModels.contains(model)) continue;
+      if (model.children.any(newModels.contains)) _checkColumns(model);
+      notes.addAll(_missingLines(model, writer, newModels));
+    }
   }
 
-  /// Two migrations can not make the same table.
-  void _checkTable(ModelSpec model) {
-    String table = model.table;
+  static String _modelFile(ModelSpec model) {
+    return 'lib/app/models/${model.name}/${model.name}.model.dart';
+  }
+
+  Iterable<String> _passwordNotes(ModelSpec model) {
+    return <String>[
+      for (FieldSpec field in model.fields)
+        if (field.dartType == 'String' &&
+            RegExp(r'(^|_)password$').hasMatch(field.name))
+          '${model.name}.${field.name} is saved as plain text. Use '
+              '`await Hash.makeAsync(...)` in the controller'
+              '${field.isHidden ? '' : ', and add `hidden` to the field'}.',
+    ];
+  }
+
+  /// What the files of [model], which are there, need for a new child.
+  Iterable<String> _missingLines(
+    ModelSpec model,
+    FeatureWriter writer,
+    Set<ModelSpec> newModels,
+  ) sync* {
+    String text = File(_modelFile(model)).readAsStringSync();
+    for (ModelSpec child in model.hasMany) {
+      if (!newModels.contains(child) || text.contains(child.plural)) continue;
+      yield 'Add this to ${_modelFile(model)}:\n${writer.relation(model, child)}';
+    }
+    File controller = File(
+      'lib/app/http/controllers/${model.name}.controller.dart',
+    );
+    if (!model.actions.contains('destroy') || !controller.existsSync()) return;
+    String checks = writer.newDeleteChecks(model, newModels);
+    if (checks.isEmpty) return;
+    yield 'Add this to destroy() in ${controller.path}, or a delete with '
+        'children answers 500:\n$checks';
+  }
+
+  /// A package and the app can not make the same table.
+  void _checkPackageTable(ModelSpec model) {
     String pubspec = File('pubspec.yaml').readAsStringSync();
     for (MapEntry<String, Set<String>> item in _packageTables.entries) {
-      if (item.value.contains(table) && pubspec.contains(item.key)) {
+      if (item.value.contains(model.table) && pubspec.contains(item.key)) {
         throw SpecException(
-          '${model.name}: ${item.key} already uses the table $table. Use '
-          'another model name.',
+          '${model.name}: ${item.key} already uses the table ${model.table}. '
+          'Use another model name.',
         );
       }
     }
+  }
+
+  /// The migration that makes [table], with any file name.
+  String? _migrationOf(String table) {
     Directory folder = migrationDirectory();
-    if (!folder.existsSync()) return;
+    if (!folder.existsSync()) return null;
     RegExp create = RegExp(
       '''create\\(\\s*['"]$table['"]|'''
       '''create table (if not exists )?["`]?$table\\b''',
       caseSensitive: false,
     );
     for (FileSystemEntity file in folder.listSync()) {
-      if (file is! File || !create.hasMatch(file.readAsStringSync())) continue;
+      if (file is File && create.hasMatch(file.readAsStringSync())) {
+        return 'db/migration/${file.uri.pathSegments.last}';
+      }
+    }
+    return null;
+  }
+
+  /// The tests make rows of [model], so the spec must have each column.
+  void _checkColumns(ModelSpec model) {
+    String path = _modelFile(model);
+    Set<String> known = <String>{
+      'createdAt',
+      'updatedAt',
+      'deletedAt',
+      for (ParentSpec parent in model.belongsTo) parent.keyVariable,
+      for (FieldSpec field in model.fields) field.variable,
+    };
+    RegExp column = RegExp(r'@Column\([^)]*\)\s*[^;=]*?(\w+)\s*[;=]');
+    for (RegExpMatch match in column.allMatches(
+      File(path).readAsStringSync(),
+    )) {
+      if (known.contains(match[1])) continue;
       throw SpecException(
-        '${model.name}: ${file.path} already makes the table $table. Use '
-        'another model name.',
+        '$path has the column ${match[1]}, but the spec does not. Add it to '
+        'the spec, or remove ${model.name} from the spec: a parent can be a '
+        'model that the app has.',
       );
     }
   }
@@ -162,8 +251,10 @@ class FeatureGenerator {
   /// New files next to old ones work only when the old ones have the
   /// fields of the spec. [there] has the files of [model] that exist.
   void _checkKept(ModelSpec model, List<String> there) {
-    String modelFile = 'lib/app/models/${model.name}/${model.name}.model.dart';
-    if (!there.contains(modelFile)) {
+    String modelFile = _modelFile(model);
+    if (there.contains(modelFile)) {
+      _checkColumns(model);
+    } else {
       for (String path in there) {
         if (_isMigration(path)) continue;
         throw SpecException(

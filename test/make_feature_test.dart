@@ -61,6 +61,7 @@ void main() {
         _model('address_1: int'): 'like address1',
         _model('first: string'): 'already has first',
         _model('to_string: string'): 'already has toString',
+        _model('schema: string'): 'already has schema',
         _model('int: string'): 'already has int',
         _model('x: string|unique|default:a'): 'default can not be',
         _model('x: string|max:3|default:long'): 'can not be the default',
@@ -99,6 +100,54 @@ void main() {
       }
     });
 
+    test('accepts words of Dart that can be a name', () {
+      for (String name in <String>[
+        'type', 'required', 'part', 'show', 'hide', 'on', 'of', 'library', //
+        'static', 'operator', 'late', 'import', 'export', 'await', 'function',
+      ]) {
+        expect(
+          FeatureSpec.parse(_model('$name: string')).models,
+          hasLength(1),
+          reason: name,
+        );
+      }
+      expect(
+        () =>
+            FeatureSpec.parse('models:\n  await:\n    fields:\n      x: int\n'),
+        fails('already uses'),
+      );
+    });
+
+    test('uses the table of a model that the app has', () {
+      FeatureSpec spec = FeatureSpec.parse(
+        'models:\n  person:\n    fields:\n      x: int|unique\n'
+        '  pet:\n    fields:\n      x: int\n    belongs_to: [person]\n',
+        existing: <String, String>{'person': 'people'},
+      );
+      String dtos = <String>[
+        for (ModelSpec model in spec.models)
+          ...const FeatureWriter('app').files(model).values,
+      ].join();
+      expect(dtos, contains("@Unique('people'"));
+      expect(dtos, contains("@Exists('people')"));
+      expect(dtos, isNot(contains('persons')));
+    });
+
+    test('a key name must fit in the database', () {
+      String long = 'customer_subscription_plan_history_entry';
+      expect(
+        () => FeatureSpec.parse(
+          _model('x: int', '    belongs_to: [$long]\n'),
+          existing: <String, String>{long: 'x'},
+        ).models.single.name,
+        returnsNormally,
+      );
+      expect(
+        () => FeatureSpec.parse(_model('${long}_of_the_company: int|unique')),
+        fails('more than 63'),
+      );
+    });
+
     test('a number can have limits below zero', () {
       FeatureSpec spec = FeatureSpec.parse(_model('x: int|min:-9|max:-2'));
       expect(spec.models.single.fields.single.max, -2);
@@ -133,6 +182,48 @@ void main() {
         writer.migration(order),
         contains("table.string('reference', 50).unique();"),
       );
+    });
+
+    test('an update keeps a hidden field that is not in the body', () {
+      Map<String, String> files = writer.files(
+        FeatureSpec.parse(
+          _model('n: int|default:3|hidden\n      m: int|default:4'),
+        ).models.single,
+      );
+      expect(
+        files['lib/app/http/controllers/a.controller.dart'],
+        allOf(contains('a.n = body.n ?? a.n ?? 3;'), contains('a.m = body.m;')),
+      );
+      expect(
+        files['lib/app/dtos/save_a/save_a.dto.dart'],
+        allOf(contains('final int? n;'), contains('this.m = 4')),
+      );
+    });
+
+    test('a text with no limit fits in MySQL', () {
+      ModelSpec model(String field) {
+        return FeatureSpec.parse(_model(field)).models.single;
+      }
+
+      expect(writer.migration(model('x: text')), contains("longText('x')"));
+      expect(writer.migration(model('x: text|max:99')), contains("text('x')"));
+    });
+
+    test('the test changes a field, and makes no row it can not', () {
+      String test(String field) {
+        return writer.files(
+          FeatureSpec.parse(_model(field)).models.single,
+        )['test/a_test.dart']!;
+      }
+
+      expect(test('x: string'), contains("{...body, 'x': 'b'}"));
+      expect(test('x: int|max:1'), isNot(contains('...body')));
+      expect(test('x: int|min:1|max:20|unique'), isNot(contains('body: body')));
+      expect(
+        test('x: string|max:3|unique'),
+        contains("'x': stamp.substring(7)"),
+      );
+      expect(test('x: string'), isNot(contains('String stamp')));
     });
 
     test('hides a hidden field', () {
@@ -244,7 +335,7 @@ models:
       await run(<String>['spec.yaml']);
       expect(exitCode, 0);
       File model = File('lib/app/models/order/order.model.dart');
-      model.writeAsStringSync('// mine');
+      model.writeAsStringSync('// mine', mode: FileMode.append);
       expect(
         File('db/migration/migrations.dart').readAsStringSync(),
         allOf(
@@ -269,6 +360,52 @@ models:
       expect(snapshot(), old);
       File('lib/app/models/order/order.model.dart').deleteSync();
       expect(await run(<String>['spec.yaml']), contains('model order is not'));
+    });
+
+    test('says what an old parent needs for a new child', () async {
+      File('spec.yaml').writeAsStringSync(_model('x: int'));
+      await run(<String>['spec.yaml']);
+      File('spec.yaml').writeAsStringSync(
+        '${_model('x: int', '    has_many: [b]\n')}'
+        '  b:\n    fields:\n      password: string\n    belongs_to: [a]\n',
+      );
+      String out = await run(<String>['spec.yaml']);
+      expect(exitCode, 0);
+      expect(out, contains('List<B> bs = <B>[];'));
+      expect(out, contains("B().where('a_id', a.id).count() > 0"));
+      expect(out, contains('b.password is saved as plain text'));
+      expect(await run(<String>['spec.yaml']), isNot(contains('Add this')));
+    });
+
+    test(
+      'stops when an old parent has a column that the spec has not',
+      () async {
+        File('spec.yaml').writeAsStringSync(_model('x: int'));
+        await run(<String>['spec.yaml']);
+        File model = File('lib/app/models/a/a.model.dart');
+        model.writeAsStringSync(
+          model.readAsStringSync().replaceFirst(
+            '@Column()',
+            "@Column(name: 'y')\n  String? why;\n\n  @Column()",
+          ),
+        );
+        expect(await run(<String>['spec.yaml']), contains('Nothing to do'));
+        File('spec.yaml').writeAsStringSync(
+          '${_model('x: int')}'
+          '  b:\n    fields:\n      y: int\n    belongs_to: [a]\n',
+        );
+        expect(
+          await run(<String>['spec.yaml']),
+          contains('has the column why'),
+        );
+        expect(File('lib/routes/b.dart').existsSync(), isFalse);
+      },
+    );
+
+    test('a spec that is not UTF-8 is an error with no stack', () async {
+      File('spec.yaml').writeAsBytesSync(<int>[0xff, 0xfe, 0x41]);
+      expect(await run(<String>['spec.yaml']), contains('Could not read'));
+      expect(exitCode, 1);
     });
 
     test('stops when the app has the table', () async {

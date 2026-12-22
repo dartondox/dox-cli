@@ -14,7 +14,7 @@ class FeatureTestWriter {
     List<ModelSpec> parents = makesRows ? _parents(model) : <ModelSpec>[];
     String makers = parents.map(_makeParent).join();
     String tests = model.auth ? _authTest(model) : _tests(model, makesRows);
-    bool usesStamp = RegExp(r'\$\{?stamp\b').hasMatch('$makers$tests');
+    bool usesStamp = RegExp(r'\$stamp\b|\bstamp\.').hasMatch('$makers$tests');
     List<String> imports = <String>[
       "import 'package:dox_core/testing.dart';",
       "import 'package:dox_migration/dox_migration.dart';",
@@ -160,11 +160,7 @@ $calls  });
           "    (await client.get('$path/\$id')).expectStatus(200);",
         );
       }
-      if (actions.contains('update')) {
-        tests.writeln(
-          "    (await client.put('$path/\$id', body: body)).expectStatus(200);",
-        );
-      }
+      if (actions.contains('update')) _writeUpdate(tests, model);
       if (actions.contains('destroy')) {
         tests.writeln(
           "    (await client.delete('$path/\$id')).expectStatus(200);",
@@ -208,6 +204,52 @@ $calls  });
 ''');
     }
     return '$tests';
+  }
+
+  /// Changes one field, so the test fails when the update saves nothing.
+  void _writeUpdate(StringBuffer tests, ModelSpec model) {
+    for (FieldSpec field in model.fields) {
+      String? value = field.isHidden ? null : _other(field);
+      if (value == null) continue;
+      tests.writeln(
+        '''
+    TestResponse changed = await client.put(
+      '${model.path}/\$id',
+      body: <String, Object?>{...body, '${field.name}': $value},
+    );
+    changed.expectStatus(200);
+    expect((changed.json as Map<String, dynamic>)['${field.name}'], $value);''',
+      );
+      return;
+    }
+    tests.writeln(
+      "    (await client.put('${model.path}/\$id', body: body))"
+      '.expectStatus(200);',
+    );
+  }
+
+  /// A value that is not the one of [_sample], or null when that is not
+  /// easy to say.
+  String? _other(FieldSpec field) {
+    if (field.isUnique) return null;
+    if (field.values.isNotEmpty) {
+      return field.values.length < 2
+          ? null
+          : FeatureWriter.quote(field.values.last);
+    }
+    for (String rule in const <String>['email', 'url', 'uuid']) {
+      if (field.options.contains(rule)) return null;
+    }
+    switch (field.dartType) {
+      case 'String':
+        return _text(field).replaceAll('a', 'b');
+      case 'bool':
+        return 'false';
+      case 'int' || 'double':
+        num value = num.parse(_number(field)) + 1;
+        return value > (field.max ?? value) ? null : '$value';
+    }
+    return null;
   }
 
   String _title(Set<String> actions) {
@@ -272,6 +314,9 @@ $calls  });
       _stampLength => r'$stamp',
       _ => '\${stamp.substring(${_stampLength - stamp})}',
     };
+    if (fixed + fill == 0 && stamp < _stampLength) {
+      return 'stamp.substring(${_stampLength - stamp})';
+    }
     return "'$start${'a' * fill}$unique$end'";
   }
 }

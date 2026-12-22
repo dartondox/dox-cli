@@ -46,6 +46,9 @@ class FeatureSpec {
     }
     if (models.isEmpty) throw const SpecException('`models` is empty.');
     for (ModelSpec model in models.values) {
+      model.table = existing[model.name] ?? model.table;
+    }
+    for (ModelSpec model in models.values) {
       model._link(models, existing);
     }
     List<ModelSpec> sorted = _sorted(models);
@@ -97,10 +100,10 @@ class ModelSpec {
         'after a letter, like Order or Line2.',
       );
     }
-    // `req`, `body` and `id` are the parameters of the controller
+    // names in the controller, and words that an async method can not use
     if (ReservedNames.isType(snakeToPascal(name)) ||
         ReservedNames.isWord(toPascalWithFirstLetterLowerCase(name)) ||
-        const <String>{'req', 'body', 'id'}.contains(name)) {
+        const <String>{'req', 'body', 'id', 'await', 'yield'}.contains(name)) {
       throw SpecException(
         '$name: Dart or Dox already uses this name. Use another name, like '
         'shop_$name.',
@@ -176,8 +179,8 @@ class ModelSpec {
   /// `orderItem`
   String get variable => toPascalWithFirstLetterLowerCase(name);
 
-  /// `order_items`
-  String get table => ForeignIdColumnDefinition.guessTable(name);
+  /// `order_items`, or the table of the model that the app has
+  late String table = ForeignIdColumnDefinition.guessTable(name);
 
   /// `orderItems`
   String get plural => toPascalWithFirstLetterLowerCase(table);
@@ -195,14 +198,19 @@ class ModelSpec {
     throw StateError('${other.name} does not belong to $name');
   }
 
-  /// true when a parent, or a parent of it, is not in the spec
+  /// true when a test can not make a row: a parent, or a parent of it, is
+  /// not in the spec, or a unique field has so few values that two tests
+  /// can take the same one
   bool get needsExisting {
+    if (fields.any(_isScarce)) return true;
     for (ParentSpec parent in belongsTo) {
       if (parent.isNullable) continue;
       if (parent.model?.needsExisting ?? true) return true;
     }
     return false;
   }
+
+  static bool _isScarce(FieldSpec field) => field.isScarce;
 
   void _link(Map<String, ModelSpec> models, Map<String, String> existing) {
     for (String text in _parents) {
@@ -257,6 +265,19 @@ class ModelSpec {
         );
       }
       hasMany.add(model);
+    }
+    // MySQL and Postgres have a limit for the name of a key
+    for (String key in <String>[
+      for (ParentSpec parent in belongsTo) '${table}_${parent.key}_foreign',
+      for (FieldSpec field in fields)
+        if (field.isUnique) '${table}_${field.name}_unique',
+    ]) {
+      if (key.length > 63) {
+        throw SpecException(
+          '$name: the database key $key has more than 63 letters. Use a '
+          'shorter name.',
+        );
+      }
     }
     // two members with one name do not compile
     Set<String> names = <String>{};
@@ -435,6 +456,15 @@ class FieldSpec {
   bool get isNullable => options.contains('nullable');
   bool get isUnique => options.contains('unique');
   bool get isHidden => options.contains('hidden');
+
+  /// true for a unique field with less than 10000 values
+  bool get isScarce {
+    if (!isUnique) return false;
+    if (dartType == 'String') return (max ?? 255) < 3;
+    num? low = min;
+    num? high = max;
+    return low != null && high != null && high - low < 10000;
+  }
 
   /// true when the client must send it
   bool get isRequired => !isNullable && defaultValue == null;
