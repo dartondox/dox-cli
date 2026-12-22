@@ -29,7 +29,9 @@ class FeatureWriter {
     String safe = text
         .replaceAll(r'\', r'\\')
         .replaceAll("'", r"\'")
-        .replaceAll(r'$', r'\$');
+        .replaceAll(r'$', r'\$')
+        .replaceAll('\n', r'\n')
+        .replaceAll('\r', r'\r');
     return "'$safe'";
   }
 
@@ -194,6 +196,7 @@ $fields  const $className({${parameters.join(', ')}});
   String _literal(FieldSpec field, String value) {
     return switch (field.dartType) {
       'String' => quote(value),
+      'int' => '${int.parse(value)}',
       'double' => '${double.parse(value)}',
       _ => value,
     };
@@ -201,8 +204,17 @@ $fields  const $className({${parameters.join(', ')}});
 
   List<String> _rules(ModelSpec model, FieldSpec field) {
     bool isText = field.dartType == 'String';
-    // without a max, a long text is an error of the database (a 500)
-    num? max = field.max ?? (field.type == 'string' ? 255 : null);
+    // without a limit, a long text or a large number is an error of the
+    // database (a 500)
+    bool isInt = field.type == 'int';
+    num? min = field.min ?? (isInt ? FieldSpec.minInt : null);
+    num? max =
+        field.max ??
+        (isInt
+            ? FieldSpec.maxInt
+            : field.type == 'string' && field.values.isEmpty
+            ? 255
+            : null);
     return <String>[
       if (field.options.contains('trim')) '@Trim()',
       if (field.options.contains('email')) '@Email()',
@@ -210,7 +222,7 @@ $fields  const $className({${parameters.join(', ')}});
       if (field.options.contains('uuid')) '@Uuid()',
       if (field.values.isNotEmpty)
         '@In(<Object>[${field.values.map(quote).join(', ')}])',
-      if (field.min != null) '@${isText ? 'MinLength' : 'Min'}(${field.min})',
+      if (min != null) '@${isText ? 'MinLength' : 'Min'}($min)',
       if (max != null) '@${isText ? 'MaxLength' : 'Max'}($max)',
       if (field.isUnique) "@Unique('${model.table}', ignoreParam: 'id')",
     ];
@@ -219,10 +231,8 @@ $fields  const $className({${parameters.join(', ')}});
   String _controller(ModelSpec model) {
     String type = model.className;
     String variable = model.variable;
-    List<ModelSpec> blockers = <ModelSpec>[
-      for (ModelSpec child in model.hasMany)
-        if (model.parentOf(child).restricts) child,
-    ];
+    List<ModelSpec> used = <ModelSpec>[];
+    String checks = _deleteChecks(model, '$variable.id', used);
     bool destroys = model.actions.contains('destroy');
     String preloads = <String>[
       for (ParentSpec parent in model.belongsTo) parent.variable,
@@ -236,7 +246,7 @@ $fields  const $className({${parameters.join(', ')}});
       "import 'package:dox_orm/dox_orm.dart' hide Schema;",
       _modelImport(model.name),
       if (destroys)
-        for (ModelSpec child in blockers) _modelImport(child.name),
+        for (ModelSpec child in used) _modelImport(child.name),
       if (model.writes)
         "import 'package:$package/app/dtos/save_${model.name}/"
             "save_${model.name}.dto.dart';",
@@ -285,11 +295,7 @@ $fields  const $className({${parameters.join(', ')}});
         '''
   /// Delete one ${_words(model.name)}
   Future<Map<String, String>> destroy($type $variable) async {
-${<String>[for (ModelSpec child in blockers) '''
-    if (await ${child.className}().where('${model.name}_id', $variable.id).count() > 0) {
-      throw HttpStatusException(409, message: 'Delete the ${_words(child.table)} first');
-    }
-'''].join()}    await $variable.delete();
+$checks    await $variable.delete();
     return <String, String>{'message': 'deleted'};
   }''',
       if (model.writes)
@@ -305,6 +311,33 @@ class ${type}Controller {
 ${methods.join('\n\n')}
 }
 ''';
+  }
+
+  /// Code that answers 409 when the database would refuse the delete: a
+  /// child is there, or a child that the delete also removes has one. [ids]
+  /// is the id, or a query of ids. The models go in [used].
+  String _deleteChecks(ModelSpec model, String ids, List<ModelSpec> used) {
+    StringBuffer code = StringBuffer();
+    bool isQuery = ids.contains('(');
+    for (ModelSpec child in model.children) {
+      ParentSpec parent = model.parentOf(child);
+      String rows =
+          "${child.className}().${isQuery ? 'whereIn' : 'where'}"
+          "('${parent.key}', $ids)";
+      if (parent.restricts) {
+        code.write('''
+    if (await $rows.count() > 0) {
+      throw HttpStatusException(409, message: 'Delete the ${_words(child.table)} first');
+    }
+''');
+        if (!used.contains(child)) used.add(child);
+      } else if (parent.cascades) {
+        String deeper = _deleteChecks(child, "$rows.select('id')", used);
+        if (deeper.isNotEmpty && !used.contains(child)) used.add(child);
+        code.write(deeper);
+      }
+    }
+    return '$code';
   }
 
   static String _preload(String relation) => ".preload('$relation')";

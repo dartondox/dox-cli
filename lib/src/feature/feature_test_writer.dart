@@ -12,16 +12,16 @@ class FeatureTestWriter {
     // no user, or a parent that this file can not make: no rows
     bool makesRows = !model.auth && !model.needsExisting;
     List<ModelSpec> parents = makesRows ? _parents(model) : <ModelSpec>[];
-    bool usesModel = makesRows;
-    bool usesStamp =
-        makesRows && <ModelSpec>[...parents, model].any(_hasUnique);
+    String makers = parents.map(_makeParent).join();
+    String tests = model.auth ? _authTest(model) : _tests(model, makesRows);
+    bool usesStamp = RegExp(r'\$\{?stamp\b').hasMatch('$makers$tests');
     List<String> imports = <String>[
       "import 'package:dox_core/testing.dart';",
       "import 'package:dox_migration/dox_migration.dart';",
       "import 'package:$package/config/app.dart';",
       "import 'package:$package/config/database.dart';",
       "import 'package:test/test.dart';",
-      if (usesModel)
+      if (makesRows)
         for (ModelSpec used in <ModelSpec>[...parents, model])
           "import 'package:$package/app/models/${used.name}/"
               "${used.name}.model.dart';",
@@ -40,13 +40,13 @@ ${usesStamp ? '  String stamp = DateTime.now().microsecondsSinceEpoch.toRadixStr
       migrations: migrations,
       config: databaseConfig.getConnectionConfig(),
     ).migrate();
-${parents.map(_makeParent).join()}  });
+$makers  });
 
   tearDownAll(() async {
 ${_parentLines(parents.reversed, '    await {name}.delete();\n')}    await client.close();
   });
 
-${model.auth ? _authTest(model) : _tests(model, makesRows)}}
+$tests}
 ''';
   }
 
@@ -63,37 +63,32 @@ ${model.auth ? _authTest(model) : _tests(model, makesRows)}}
     return all;
   }
 
-  static bool _hasUnique(ModelSpec model) {
-    for (FieldSpec field in model.fields) {
-      if (field.isUnique && field.isRequired && field.dartType == 'String') {
-        return true;
-      }
-    }
-    return false;
-  }
+  /// The variable of a parent. The prefix keeps it away from the other
+  /// names of the test, like `client`.
+  static String _variable(ModelSpec parent) => 'parent${parent.className}';
 
   String _parentLines(Iterable<ModelSpec> parents, String line) {
     return <String>[
       for (ModelSpec parent in parents)
         line
             .replaceAll('{type}', parent.className)
-            .replaceAll('{name}', parent.variable),
+            .replaceAll('{name}', _variable(parent)),
     ].join();
   }
 
   String _makeParent(ModelSpec parent) {
     StringBuffer code = StringBuffer(
-      '    ${parent.variable} = ${parent.className}()',
+      '    ${_variable(parent)} = ${parent.className}()',
     );
     for (ParentSpec above in parent.belongsTo) {
       if (above.isNullable) continue;
-      code.write('..${above.keyVariable} = ${above.variable}.id');
+      code.write('..${above.keyVariable} = ${_variable(above.model!)}.id');
     }
     for (FieldSpec field in parent.fields) {
       if (field.isNullable) continue;
       code.write('..${field.variable} = ${_sample(field, json: false)}');
     }
-    code.writeln(';\n    await ${parent.variable}.save();');
+    code.writeln(';\n    await ${_variable(parent)}.save();');
     return '$code';
   }
 
@@ -131,7 +126,9 @@ $calls  });
         tests.writeln('    Map<String, Object?> body = <String, Object?>{');
         for (ParentSpec parent in model.belongsTo) {
           if (parent.isNullable) continue;
-          tests.writeln("      '${parent.key}': ${parent.variable}.id,");
+          tests.writeln(
+            "      '${parent.key}': ${_variable(parent.model!)}.id,",
+          );
         }
         for (FieldSpec field in model.fields) {
           if (!field.isRequired) continue;
@@ -149,11 +146,11 @@ $calls  });
       } else {
         tests.writeln(
           _makeParent(model).replaceFirst(
-            '    ${model.variable} =',
-            '    ${model.className} ${model.variable} =',
+            '    ${_variable(model)} =',
+            '    ${model.className} ${_variable(model)} =',
           ),
         );
-        tests.writeln('    Object? id = ${model.variable}.id;');
+        tests.writeln('    Object? id = ${_variable(model)}.id;');
       }
       if (actions.contains('index')) {
         tests.writeln("    (await client.get('$path')).expectStatus(200);");
@@ -226,36 +223,55 @@ $calls  });
       case 'bool':
         return 'true';
       case 'DateTime':
-        return json ? "'2026-01-01T00:00:00Z'" : 'DateTime.utc(2026)';
-      case 'int' || 'double':
-        num value = 1;
-        num? min = field.min;
-        num? max = field.max;
-        if (min != null && value < min) value = min;
-        if (max != null && value > max) value = max;
-        if (field.isUnique) {
-          return field.dartType == 'int'
-              ? 'DateTime.now().millisecondsSinceEpoch % 1000000 + $value'
-              : 'DateTime.now().millisecondsSinceEpoch % 1000000 + '
-                    '${value.toDouble()}';
+        if (!field.isUnique) {
+          return json ? "'2026-01-01T00:00:00Z'" : 'DateTime.utc(2026)';
         }
-        return field.dartType == 'int' ? '$value' : '${value.toDouble()}';
+        return 'DateTime.now().toUtc()${json ? '.toIso8601String()' : ''}';
+      case 'int' || 'double':
+        return _number(field);
     }
     if (field.values.isNotEmpty) return FeatureWriter.quote(field.values.first);
-    String end = field.isUnique ? r'$stamp' : '';
-    if (field.options.contains('email')) return "'a$end@example.com'";
-    if (field.options.contains('url')) return "'https://example.com/$end'";
     if (field.options.contains('uuid')) {
-      return "'00000000-0000-4000-8000-000000000001'";
+      if (!field.isUnique) return "'00000000-0000-4000-8000-000000000001'";
+      return "'00000000-0000-4000-8000-\${(DateTime.now()"
+          ".microsecondsSinceEpoch % 0xffffffffffff).toRadixString(16)"
+          ".padLeft(12, '0')}'";
     }
-    // the stamp has 11 characters
-    int length = field.isUnique ? 11 : 0;
-    int min = (field.min ?? 1).toInt();
-    int fill = min > length + 1 ? min - length : 1;
-    int? max = field.max?.toInt();
-    if (max != null && length + fill > max) {
-      fill = max > length ? max - length : 0;
+    if (field.options.contains('email')) return _text(field, end: '@a.io');
+    if (field.options.contains('url')) {
+      return _text(field, start: 'https://a.io/');
     }
-    return "'${'a' * fill}$end'";
+    return _text(field);
+  }
+
+  String _number(FieldSpec field) {
+    num low = field.min ?? 1;
+    num high = field.max ?? (low + 1000000);
+    if (field.min == null && low > high) low = high;
+    if (field.type == 'int' && high > FieldSpec.maxInt) high = FieldSpec.maxInt;
+    String value = field.dartType == 'int' ? '$low' : '${low.toDouble()}';
+    int size = (high - low).floor() + 1;
+    if (!field.isUnique || size < 2) return value;
+    return 'DateTime.now().microsecondsSinceEpoch % $size + $value';
+  }
+
+  /// the length of `stamp` in the test, up to the year 2085
+  static const int _stampLength = 10;
+
+  /// [start], some letters and [end], with a length that the field allows.
+  /// A unique field gets the last letters of the stamp, which change most.
+  String _text(FieldSpec field, {String start = '', String end = ''}) {
+    int fixed = start.length + end.length;
+    int rest = (field.max ?? 255).toInt() - fixed;
+    int stamp = 0;
+    if (field.isUnique) stamp = rest < _stampLength ? rest : _stampLength;
+    int fill = (field.min ?? 1).toInt() - fixed - stamp;
+    if (fill < 1) fill = stamp < rest ? 1 : 0;
+    String unique = switch (stamp) {
+      0 => '',
+      _stampLength => r'$stamp',
+      _ => '\${stamp.substring(${_stampLength - stamp})}',
+    };
+    return "'$start${'a' * fill}$unique$end'";
   }
 }

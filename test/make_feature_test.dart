@@ -52,12 +52,36 @@ void main() {
         _model('x: strng'): '"strng" is not a type',
         _model('x: int|email'): '"email" is not a rule for int',
         _model('x: int|min:a'): '"a" is not a number',
-        _model('x: int|min:5|max:1'): 'min is more than max',
+        _model('x: int|min:5|max:1'): 'min 5 is more than max 1',
         _model('x: string|max:300'): 'Use text',
         _model('x: string|in:a,b|default:c'): 'can not be the default',
         _model('id: int'): 'already has this field',
-        _model('class: int'): 'already uses this name',
+        _model('class: int'): 'already has class',
         _model('userName: int'): 'snake_case',
+        _model('address_1: int'): 'like address1',
+        _model('first: string'): 'already has first',
+        _model('to_string: string'): 'already has toString',
+        _model('int: string'): 'already has int',
+        _model('x: string|unique|default:a'): 'default can not be',
+        _model('x: string|max:3|default:long'): 'can not be the default',
+        _model('x: string|email|default:a'): 'can not be the default',
+        _model('x: int|max:5|default:6'): 'can not be the default',
+        _model('x: int|max:3000000000'): 'Use bigint',
+        _model('x: string|min:300'): 'min 300 is more than max 255',
+        _model('x: string|min:-1'): 'more than 0',
+        _model('x: string|email|max:5'): 'max must be 16',
+        _model('x: string|uuid|max:20'): 'max must be 36',
+        _model('x: string|email|url'): 'only one of',
+        _model('x: string|in:a,b|max:5'): 'can not have min or max',
+        _model('x: string|in:a,b|unique'): 'can not be unique',
+        _model('x: bool|unique'): 'can not be unique',
+        _model('x: int', '    routes:\n'): 'For no routes, write []',
+        for (String name in <String>['image', 'session', 'list', 'case', 'req'])
+          'models:\n  $name:\n    fields:\n      x: int\n':
+              '$name: Dart or Dox already uses this name',
+        'models:\n  order_item:\n    fields:\n      x: int\n'
+                '  OrderItem:\n    fields:\n      x: int\n':
+            'order_item two times',
         _model('x: int', '    belongs_to: [b]\n'): 'no model b',
         _model('x: int', '    has_many: [b]\n'): 'add the model b',
         _model('x: int', '    routes: [list]\n'): 'not a route',
@@ -73,6 +97,11 @@ void main() {
           reason: item.key,
         );
       }
+    });
+
+    test('a number can have limits below zero', () {
+      FeatureSpec spec = FeatureSpec.parse(_model('x: int|min:-9|max:-2'));
+      expect(spec.models.single.fields.single.max, -2);
     });
 
     test('a parent can be a model of the app', () {
@@ -120,8 +149,36 @@ void main() {
       );
     });
 
+    test('looks for each child that stops the delete', () {
+      FeatureSpec spec = FeatureSpec.parse('''
+models:
+  a:
+    fields:
+      x: int
+  b:
+    fields:
+      x: int
+    belongs_to: [a|cascade]
+  c:
+    fields:
+      x: int
+    belongs_to: [b, a|nullable]
+''');
+      String controller = writer.files(
+        spec.models.first,
+      )['lib/app/http/controllers/a.controller.dart']!;
+      expect(
+        controller,
+        contains(
+          "C().whereIn('b_id', B().where('a_id', a.id).select('id')).count()",
+        ),
+      );
+      expect('409'.allMatches(controller), hasLength(1));
+    });
+
     test('text from the spec can not leave its string', () {
       expect(FeatureWriter.quote(r"a'b$c\"), r"'a\'b\$c\\'");
+      expect(FeatureWriter.quote('a\nb'), r"'a\nb'");
     });
 
     test('writes only the routes of the spec', () {
@@ -198,6 +255,38 @@ void main() {
       Map<String, String> old = snapshot();
       expect(await run(<String>['spec.yaml']), contains('Nothing to do'));
       expect(snapshot(), old);
+    });
+
+    test('stops when an old file does not match the spec', () async {
+      await run(<String>['spec.yaml']);
+      File('lib/routes/order.dart').deleteSync();
+      File('spec.yaml').writeAsStringSync(
+        _spec.replaceFirst('      secret:', '      total: int\n      secret:'),
+      );
+      Map<String, String> old = snapshot();
+      expect(await run(<String>['spec.yaml']), contains('has no total'));
+      expect(exitCode, 1);
+      expect(snapshot(), old);
+      File('lib/app/models/order/order.model.dart').deleteSync();
+      expect(await run(<String>['spec.yaml']), contains('model order is not'));
+    });
+
+    test('stops when the app has the table', () async {
+      File('spec.yaml')
+          .writeAsStringSync('models:\n  job:\n    fields:\n      x: int\n');
+      expect(
+        await run(<String>['spec.yaml', '--dry-run']),
+        contains('create  lib/app/models/job/job.model.dart'),
+      );
+      File('pubspec.yaml')
+          .writeAsStringSync('  dox_queue: any\n', mode: FileMode.append);
+      expect(await run(<String>['spec.yaml']), contains('dox_queue already'));
+      File('spec.yaml').writeAsStringSync(_model('x: int'));
+      File('db/migration/2026_01_01_000000_start.dart')
+        ..createSync(recursive: true)
+        ..writeAsStringSync("schema.create('as', (Table table) {});");
+      expect(await run(<String>['spec.yaml']), contains('makes the table as'));
+      expect(Directory('lib/app').existsSync(), isFalse);
     });
 
     test('auth needs dox_auth and its config', () async {

@@ -95,11 +95,15 @@ dart test
 | `auth` | `true` puts `AuthMiddleware` on all the routes of the model. This needs `dox add auth`. The default is `false`, and then the routes are open to everyone. |
 
 - Types: `string`, `text`, `int`, `bigint`, `double`, `bool` and `datetime`.
-- Rules for all types: `nullable`, `unique`, `hidden` and `default:<value>`. `hidden` keeps the field out of the JSON. A `text` field can not be `unique`, and a `datetime` field can not have a default.
+- Rules for all types: `nullable`, `unique`, `hidden` and `default:<value>`. `hidden` keeps the field out of the JSON. A `text`, a `bool` and a field with `in` can not be `unique`. A `datetime` field can not have a default.
 - Rules for text: `email`, `url`, `uuid`, `trim`, `in:a,b`, `min:<length>` and `max:<length>`.
 - Rules for numbers: `min:<value>` and `max:<value>`.
 
 A field is required if it has no `nullable` and no `default`.
+
+The command stops if Dart or Dox already uses a name, like `session` or `first`.
+
+A delete answers 409 if a child in the spec still needs the row.
 
 The command never changes a file that you have. To add a model, put it in the spec and run the command again. If you change a field in the spec, change the code and add a migration yourself.
 

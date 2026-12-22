@@ -2,6 +2,7 @@ import 'package:dox_migration/dox_migration.dart';
 import 'package:yaml/yaml.dart';
 
 import '../utils/utils.dart';
+import 'reserved_names.dart';
 
 /// A spec file that is not correct. [message] says where and how.
 class SpecException implements Exception {
@@ -38,13 +39,22 @@ class FeatureSpec {
     Map<String, ModelSpec> models = <String, ModelSpec>{};
     for (MapEntry<String, Object?> item in items.entries) {
       ModelSpec model = ModelSpec._parse(item.key, item.value);
+      if (models.containsKey(model.name)) {
+        throw SpecException('The spec has the model ${model.name} two times.');
+      }
       models[model.name] = model;
     }
     if (models.isEmpty) throw const SpecException('`models` is empty.');
     for (ModelSpec model in models.values) {
       model._link(models, existing);
     }
-    return FeatureSpec(_sorted(models));
+    List<ModelSpec> sorted = _sorted(models);
+    for (ModelSpec model in sorted) {
+      for (ParentSpec parent in model.belongsTo) {
+        parent.model?.children.add(model);
+      }
+    }
+    return FeatureSpec(sorted);
   }
 
   /// A table must be there before a foreign key can point to it.
@@ -82,7 +92,19 @@ class ModelSpec {
   factory ModelSpec._parse(String key, Object? value) {
     String name = pascalToSnake(key);
     if (!_name.hasMatch(name)) {
-      throw SpecException('"$key" is not a valid model name.');
+      throw SpecException(
+        '"$key" is not a valid model name. Use letters, and a digit only '
+        'after a letter, like Order or Line2.',
+      );
+    }
+    // `req`, `body` and `id` are the parameters of the controller
+    if (ReservedNames.isType(snakeToPascal(name)) ||
+        ReservedNames.isWord(toPascalWithFirstLetterLowerCase(name)) ||
+        const <String>{'req', 'body', 'id'}.contains(name)) {
+      throw SpecException(
+        '$name: Dart or Dox already uses this name. Use another name, like '
+        'shop_$name.',
+      );
     }
     Map<String, Object?> json = _map(value, name);
     _onlyKeys(json, const <String>{
@@ -100,6 +122,9 @@ class ModelSpec {
         FieldSpec._parse(name, field.key, field.value),
     ];
     if (fields.isEmpty) throw SpecException('$name.fields is empty.');
+    if (json.containsKey('routes') && json['routes'] == null) {
+      throw SpecException('$name.routes is empty. For no routes, write [].');
+    }
     List<String> actions = json.containsKey('routes')
         ? _list(json['routes'], '$name.routes')
         : allActions;
@@ -139,6 +164,9 @@ class ModelSpec {
 
   final List<ParentSpec> belongsTo = <ParentSpec>[];
   final List<ModelSpec> hasMany = <ModelSpec>[];
+
+  /// each model that belongs to this one, also with no `has_many`
+  final List<ModelSpec> children = <ModelSpec>[];
   List<String> _parents = const <String>[];
   List<String> _children = const <String>[];
 
@@ -164,7 +192,7 @@ class ModelSpec {
     for (ParentSpec parent in other.belongsTo) {
       if (parent.name == name) return parent;
     }
-    throw StateError('$other does not belong to $name');
+    throw StateError('${other.name} does not belong to $name');
   }
 
   /// true when a parent, or a parent of it, is not in the spec
@@ -239,7 +267,16 @@ class ModelSpec {
         parent.keyVariable,
       ],
       for (ModelSpec child in hasMany) child.plural,
+      // dox_builder writes a `get` method for each relation
+      for (ParentSpec parent in belongsTo) 'get${parent.className}',
+      for (ModelSpec child in hasMany) 'get${snakeToPascal(child.table)}',
     ]) {
+      if (ReservedNames.isMember(member)) {
+        throw SpecException(
+          '$name: a model already has $member, so a field or a relation can '
+          'not have this name.',
+        );
+      }
       if (!names.add(member)) {
         throw SpecException('$name has two members with the name $member.');
       }
@@ -293,13 +330,13 @@ class FieldSpec {
   factory FieldSpec._parse(String model, String name, Object? value) {
     String where = '$model.$name';
     if (!_name.hasMatch(name)) {
-      throw SpecException('$where: write the name in snake_case.');
+      throw SpecException(
+        '$where: write the name in snake_case, with a digit only after a '
+        'letter, like address1.',
+      );
     }
     if (const <String>{'id', 'created_at', 'updated_at'}.contains(name)) {
       throw SpecException('$where: each model already has this field.');
-    }
-    if (_reserved.contains(toPascalWithFirstLetterLowerCase(name))) {
-      throw SpecException('$where: Dart or the model already uses this name.');
     }
     if (value is! String) {
       throw SpecException('$where must be text, like `string|max:50`.');
@@ -402,33 +439,110 @@ class FieldSpec {
   /// true when the client must send it
   bool get isRequired => !isNullable && defaultValue == null;
 
+  /// The rules that make the form of a text.
+  int get _formats {
+    int count = values.isEmpty ? 0 : 1;
+    for (String rule in const <String>['email', 'url', 'uuid']) {
+      if (options.contains(rule)) count++;
+    }
+    return count;
+  }
+
+  /// Stops rules that no value can pass, and a default that the rules
+  /// refuse. The DTO does not check a default.
   void _check(String where) {
+    bool isText = dartType == 'String';
     num? low = min;
     num? high = max;
+    if (isText && (low != null && low < 0 || high != null && high < 1)) {
+      throw SpecException('$where: a length must be more than 0.');
+    }
+    if (type == 'string') {
+      if (high != null && high > 255) {
+        throw SpecException('$where: max of a string is 255. Use text.');
+      }
+      high ??= 255;
+    }
+    if (type == 'int') {
+      for (num? limit in <num?>[low, high]) {
+        if (limit != null && (limit < minInt || limit > maxInt)) {
+          throw SpecException('$where: $limit is too large. Use bigint.');
+        }
+      }
+    }
     if (low != null && high != null && low > high) {
-      throw SpecException('$where: min is more than max.');
+      throw SpecException('$where: min $low is more than max $high.');
     }
-    if (type == 'string' && high != null && (high < 1 || high > 255)) {
-      throw SpecException('$where: max of a string is 1 to 255. Use text.');
+    if (_formats > 1) {
+      throw SpecException('$where: use only one of email, url, uuid and in.');
     }
-    if (isUnique && type == 'text') {
-      throw SpecException('$where: a unique field must be a string, not text.');
+    if (values.isNotEmpty) {
+      if (min != null || max != null) {
+        throw SpecException('$where: `in` can not have min or max.');
+      }
+      for (String value in values) {
+        if (value.isEmpty || value.length > 255) {
+          throw SpecException('$where: a value of `in` has 1 to 255 letters.');
+        }
+      }
+    }
+    int shortest = options.contains('uuid')
+        ? 36
+        : options.contains('url')
+        ? 24
+        : options.contains('email')
+        ? 16
+        : 0;
+    if (isText && high != null && high < shortest) {
+      throw SpecException('$where: max must be $shortest or more.');
+    }
+    if (options.contains('uuid') && low != null && low > 36) {
+      throw SpecException('$where: a uuid has 36 letters.');
+    }
+    if (isUnique && (type == 'text' || type == 'bool' || values.isNotEmpty)) {
+      throw SpecException(
+        '$where: a text, a bool and a field with `in` can not be unique.',
+      );
     }
     String? value = defaultValue;
     if (value == null) return;
-    if (isNullable) {
-      throw SpecException('$where: use nullable or default, not the two.');
+    if (isNullable || isUnique) {
+      throw SpecException(
+        '$where: default can not be with nullable or unique.',
+      );
     }
-    bool valid = switch (dartType) {
-      'int' => int.tryParse(value) != null,
-      'double' => double.tryParse(value)?.isFinite ?? false,
-      'bool' => value == 'true' || value == 'false',
-      'DateTime' => false,
-      _ => values.isEmpty || values.contains(value),
-    };
+    bool valid;
+    switch (dartType) {
+      case 'String':
+        valid = values.isNotEmpty
+            ? values.contains(value)
+            : _formats == 0 && _isInside(value.length, low, high);
+      case 'bool':
+        valid = value == 'true' || value == 'false';
+      case 'DateTime':
+        valid = false;
+      default:
+        num? number = dartType == 'int'
+            ? int.tryParse(value)
+            : double.tryParse(value);
+        if (type == 'int') {
+          low ??= minInt;
+          high ??= maxInt;
+        }
+        valid =
+            number != null && number.isFinite && _isInside(number, low, high);
+    }
     if (!valid) {
       throw SpecException('$where: "$value" can not be the default.');
     }
+  }
+
+  /// the limits of an `int` column on Postgres and MySQL
+  static const int minInt = -2147483648;
+  static const int maxInt = 2147483647;
+
+  static bool _isInside(num value, num? low, num? high) {
+    return (low == null || value >= low) && (high == null || value <= high);
   }
 
   static num _number(String text, String where, {required bool whole}) {
@@ -440,19 +554,9 @@ class FieldSpec {
   }
 }
 
-final RegExp _name = RegExp(r'^[a-z][a-z0-9]*(_[a-z0-9]+)*$');
-
-/// words of Dart, and members of a dox_orm model, that a field can not use
-const Set<String> _reserved = <String>{
-  'assert', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', //
-  'default', 'do', 'else', 'enum', 'extends', 'false', 'final', 'finally',
-  'for', 'if', 'in', 'is', 'new', 'null', 'rethrow', 'return', 'super',
-  'switch', 'this', 'throw', 'true', 'try', 'var', 'void', 'while', 'with',
-  'yield', 'all', 'connection', 'count', 'create', 'debug', 'delete',
-  'distinct', 'fillable', 'find', 'get', 'hidden', 'join', 'limit', 'offset',
-  'original', 'preload', 'query', 'save', 'schema', 'select', 'sum',
-  'table', 'update', 'where',
-};
+/// A part starts with a letter: dox_builder reads `address_1` back as
+/// `address1`, and then the column is not there.
+final RegExp _name = RegExp(r'^[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*$');
 
 Map<String, Object?> _map(Object? value, String where) {
   if (value is! Map) throw SpecException('$where must be a map.');

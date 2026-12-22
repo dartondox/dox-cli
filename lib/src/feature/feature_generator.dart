@@ -16,6 +16,19 @@ import 'feature_writer.dart';
 class FeatureGenerator {
   static const String _registry = 'db/migration/migrations.dart';
 
+  /// package => the tables that its own migration makes. A new app has the
+  /// queue.
+  static const Map<String, Set<String>> _packageTables = <String, Set<String>>{
+    'dox_queue': <String>{'jobs', 'failed_jobs', 'job_batches'},
+    'dox_permission': <String>{
+      'permissions',
+      'roles',
+      'role_permissions',
+      'user_permissions',
+      'user_roles',
+    },
+  };
+
   Future<void> run(List<String> args) async {
     ParsedArgs? parsed = parseArgs(
       'make:feature',
@@ -41,10 +54,10 @@ class FeatureGenerator {
         existing: _existingModels(),
       );
       _checkPackages(spec);
+      _plan(spec, FeatureWriter(package), created, kept);
     } on SpecException catch (error) {
       return _fail('${file.path}: $error');
     }
-    _plan(spec, FeatureWriter(package), created, kept);
     bool migrates = created.keys.any(_isMigration);
     bool dryRun = parsed.flags.contains('dry-run');
     if (dryRun) {
@@ -64,7 +77,7 @@ class FeatureGenerator {
         writeMigrationRegistry();
         writeMigrateEntry();
       }
-      await _format(created.keys);
+      if (!await _format(created.keys)) return;
     }
     for (String path in kept) {
       print('keep    $path');
@@ -96,19 +109,89 @@ class FeatureGenerator {
     for (ModelSpec model in spec.models) {
       String name = 'create_${model.table}_table';
       String? migration = _existingMigration(name);
-      if (migration == null) {
-        String path = 'db/migration/${migrationTimestamp(time)}_$name.dart';
-        created[path] = writer.migration(model);
-        time = time.add(const Duration(seconds: 1));
-      } else {
-        kept.add(migration);
-      }
-      for (MapEntry<String, String> file in writer.files(model).entries) {
-        if (File(file.key).existsSync()) {
+      if (migration == null) _checkTable(model);
+      Map<String, String> files = <String, String>{
+        migration ?? 'db/migration/${migrationTimestamp(time)}_$name.dart':
+            writer.migration(model),
+        ...writer.files(model),
+      };
+      if (migration == null) time = time.add(const Duration(seconds: 1));
+      List<String> there = <String>[
+        for (String path in files.keys)
+          if (File(path).existsSync()) path,
+      ];
+      if (there.length < files.length) _checkKept(model, there);
+      for (MapEntry<String, String> file in files.entries) {
+        if (there.contains(file.key)) {
           kept.add(file.key);
         } else {
           created[file.key] = file.value;
         }
+      }
+    }
+  }
+
+  /// Two migrations can not make the same table.
+  void _checkTable(ModelSpec model) {
+    String table = model.table;
+    String pubspec = File('pubspec.yaml').readAsStringSync();
+    for (MapEntry<String, Set<String>> item in _packageTables.entries) {
+      if (item.value.contains(table) && pubspec.contains(item.key)) {
+        throw SpecException(
+          '${model.name}: ${item.key} already uses the table $table. Use '
+          'another model name.',
+        );
+      }
+    }
+    Directory folder = migrationDirectory();
+    if (!folder.existsSync()) return;
+    RegExp create = RegExp(
+      '''create\\(\\s*['"]$table['"]|'''
+      '''create table (if not exists )?["`]?$table\\b''',
+      caseSensitive: false,
+    );
+    for (FileSystemEntity file in folder.listSync()) {
+      if (file is! File || !create.hasMatch(file.readAsStringSync())) continue;
+      throw SpecException(
+        '${model.name}: ${file.path} already makes the table $table. Use '
+        'another model name.',
+      );
+    }
+  }
+
+  /// New files next to old ones work only when the old ones have the
+  /// fields of the spec. [there] has the files of [model] that exist.
+  void _checkKept(ModelSpec model, List<String> there) {
+    String modelFile = 'lib/app/models/${model.name}/${model.name}.model.dart';
+    if (!there.contains(modelFile)) {
+      for (String path in there) {
+        if (_isMigration(path)) continue;
+        throw SpecException(
+          '$path is there, but the model ${model.name} is not. '
+          'Use another model name, or move the file.',
+        );
+      }
+    }
+    for (String path in there) {
+      bool isModel = path == modelFile;
+      bool isCode = isModel || path.endsWith('.dto.dart');
+      if (!isCode && !_isMigration(path)) continue;
+      String text = File(path).readAsStringSync();
+      for (String word in <String>[
+        for (ParentSpec parent in model.belongsTo)
+          isCode ? parent.keyVariable : parent.key,
+        for (FieldSpec field in model.fields)
+          isCode ? field.variable : field.name,
+        if (isModel) ...<String>[
+          for (ParentSpec parent in model.belongsTo) parent.variable,
+          for (ModelSpec child in model.hasMany) child.plural,
+        ],
+      ]) {
+        if (RegExp('\\b$word\\b').hasMatch(text)) continue;
+        throw SpecException(
+          '$path is there, but it has no $word. Add it to that file, or '
+          'remove it from the spec.',
+        );
       }
     }
   }
@@ -185,12 +268,14 @@ class FeatureGenerator {
 
   static bool _needsAuth(ModelSpec model) => model.auth;
 
-  Future<void> _format(Iterable<String> paths) async {
+  Future<bool> _format(Iterable<String> paths) async {
     ProcessResult result = await Process.run(dartExecutable(), <String>[
       'format',
       ...paths,
     ]);
-    if (result.exitCode != 0) _fail('Could not format: ${result.stderr}');
+    if (result.exitCode == 0) return true;
+    _fail('Could not format the new files: ${result.stderr}');
+    return false;
   }
 
   void _fail(String message) {
