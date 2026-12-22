@@ -77,9 +77,11 @@ class ProjectUpgrade {
         : _queueFiles();
     bool movesQueue = queueFiles.isNotEmpty;
     List<String> notes = <String>[
-      if (movesQueue && !queueFiles.any(_hasProvider))
-        'Make your queue provider extend DatabaseQueueProvider of '
-            '$_queueDatabase. The command did not find the provider, and '
+      if (!dependencies.containsKey(_queueDatabase) &&
+          !queueFiles.any(_hasProvider) &&
+          (movesQueue || _usesDatabaseQueue()))
+        'Make your queue provider extend DatabaseQueueProvider of the '
+            'package $_queueDatabase. The command did not find the provider, and '
             'without this change no job runs.',
       if (compareVersions(before, target) < 0) ..._notes(before),
     ];
@@ -97,14 +99,14 @@ class ProjectUpgrade {
           !await _dart(<String>[...upgrade, '--dry-run'])) {
         return _fail('`dart pub upgrade` failed, see the error above.');
       }
-      if (packages.contains('dox_core') &&
-          !await _dart(
-            _checkArgs(app as Map, <String>[
-              for (String name in packages)
-                // pub would look for a package of another server on pub.dev
-                if (dependencies[name] is! Map) name,
-            ]),
-          )) {
+      // `pub add` would look for a package of another server on pub.dev
+      List<String> names = <String>[
+        for (String name in packages)
+          if (!_hasServer(dependencies[name])) name,
+      ];
+      if (!names.contains('dox_core')) {
+        print('\nThis dry run can not check if dox_core $target is available.');
+      } else if (!await _dart(_checkArgs(app as Map, names))) {
         return _fail(
           'Your app can not get dox_core $target or later. It is not on '
           'pub.dev yet, or the package in the error above keeps the old '
@@ -227,9 +229,21 @@ class ProjectUpgrade {
   );
   static final RegExp _queueTables = RegExp(r'\b(?:\w+\.)?QueueTables\.');
   static final RegExp _import = RegExp(r'^import\s[^;]*;', multiLine: true);
+  static final RegExp _partOf = RegExp(r'^part\s+of\s', multiLine: true);
+  static final RegExp _databaseDriver = RegExp(
+    r'''\bQueueConfig\([^;]*\bdriver:\s*['"]database['"]''',
+  );
+
+  /// true for an app that made the tables of the queue by itself
+  bool _usesDatabaseQueue() {
+    for (File file in _sources(const <String>['lib'])) {
+      if (_databaseDriver.hasMatch(_text(file))) return true;
+    }
+    return false;
+  }
 
   static bool _hasProvider(File file) {
-    return _queueProvider.hasMatch(file.readAsStringSync());
+    return _queueProvider.hasMatch(_text(file));
   }
 
   /// The files to change, or none when the app has no tables for the queue.
@@ -237,8 +251,10 @@ class ProjectUpgrade {
     List<File> files = <File>[];
     bool hasTables = false;
     for (File file in _sources(const <String>['lib', 'db'])) {
-      bool isTables = _queueTables.hasMatch(file.readAsStringSync());
+      bool isTables = _queueTables.hasMatch(_text(file));
       if (isTables) hasTables = true;
+      // a part has no imports. The note tells the user what to do.
+      if (_partOf.hasMatch(_text(file))) continue;
       if (isTables || _hasProvider(file)) files.add(file);
     }
     return hasTables ? files : <File>[];
@@ -249,8 +265,6 @@ class ProjectUpgrade {
         .readAsStringSync()
         .replaceAll(_queueProvider, 'extends DatabaseQueueProvider')
         .replaceAll(_queueTables, 'QueueTables.');
-    // a file with no import is a part of another one, or has an error. The
-    // analyzer shows it.
     int end = _import.allMatches(text).lastOrNull?.end ?? 0;
     file.writeAsStringSync(
       text.replaceRange(
@@ -404,8 +418,12 @@ class ProjectUpgrade {
   /// false for a package from a path, git or the SDK
   static bool _isHosted(dynamic value) {
     return value is! Map ||
-        value.containsKey('hosted') ||
+        _hasServer(value) ||
         value.keys.every(_isVersionKey);
+  }
+
+  static bool _hasServer(dynamic value) {
+    return value is Map && value.containsKey('hosted');
   }
 
   static bool _isVersionKey(dynamic key) => key == 'version';

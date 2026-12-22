@@ -231,6 +231,66 @@ void main() {
     expect(output.join('\n'), contains('Make your queue provider extend'));
   });
 
+  test('does not edit a part, and knows a queue with its own tables', () async {
+    writeQueue();
+    const String part =
+        "part of 'app.dart';\nclass A extends QueueProvider {}\n";
+    write('lib/queue_provider.dart', part);
+    await run(FakeDart('3.3.0'));
+    expect(file('lib/queue_provider.dart').readAsStringSync(), part);
+    expect(output.join('\n'), contains('Make your queue provider extend'));
+
+    write('pubspec.yaml', pubspec);
+    write('pubspec.lock', lock('3.1.1'));
+    file('db/migration/queue.dart').deleteSync();
+    write('lib/queue.dart', "var a = QueueConfig(driver: 'database');");
+    await run(FakeDart('3.3.0'));
+    expect(output.join('\n'), contains('Make your queue provider extend'));
+  });
+
+  test('adds the import after the last one', () async {
+    writeQueue();
+    write(
+      'lib/queue_provider.dart',
+      "import 'a.dart';\nimport 'b.dart';\nclass A extends QueueProvider {}\n",
+    );
+    await run(FakeDart('3.3.0'));
+    expect(
+      file('lib/queue_provider.dart').readAsStringSync(),
+      startsWith("import 'a.dart';\nimport 'b.dart';\nimport 'package:dox_q"),
+    );
+  });
+
+  test('the dry run checks a version in a map', () async {
+    write('pubspec.yaml', 'dependencies:\n  dox_core:\n    version: ^3.2.0\n');
+    List<String> calls = await run(FakeDart('3.3.0'), <String>['--dry-run']);
+    expect(calls.last, 'pub add --dry-run dox_core:^3.3.0');
+
+    write(
+      'pubspec.yaml',
+      'dependencies:\n  dox_core:\n    hosted: https://x.y\n',
+    );
+    calls = await run(FakeDart('3.3.0'), <String>['--dry-run']);
+    expect(calls, hasLength(1));
+    expect(output.join('\n'), contains('can not check if dox_core'));
+  });
+
+  test('a source file that is not UTF-8 does not stop the command', () async {
+    writeQueue();
+    file('lib/latin.dart')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(<int>[
+        47,
+        47,
+        0xE9,
+        10,
+        ...'fileThreads: 2'.codeUnits,
+      ]);
+    await run(FakeDart('3.3.0'));
+    expect(exitCode, 0);
+    expect(output.join('\n'), contains('lib/latin.dart:2: fileThreads'));
+  });
+
   test('leaves a queue that uses dox_queue_database', () async {
     writeQueue();
     write('pubspec.yaml', '$pubspec  dox_queue_database: ^3.2.0\n');
