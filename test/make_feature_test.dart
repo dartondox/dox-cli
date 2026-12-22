@@ -394,6 +394,7 @@ models:
       expect(out, contains('int? bId;'));
       expect(out, contains('B? b;'));
       expect(out, contains("table.foreignId('b_id').nullable()"));
+      expect(out, isNot(contains('Until then')));
     });
 
     test('says what a parent that is not in the spec needs', () async {
@@ -444,6 +445,66 @@ models:
       model.writeAsStringSync("@DoxModel(table: 'as', primaryKey: 'uid')");
       expect(await run(<String>['spec.yaml']), contains('primary key of a'));
       expect(exitCode, 1);
+    });
+
+    test('says that old routes are open after auth: true', () async {
+      String spec(String a, String b) =>
+          '${_model('x: int', '    has_many: [b]\n$a')}'
+          '  b:\n    fields:\n      x: int\n    belongs_to: [a]\n$b';
+      const String auth = '    auth: true\n';
+      File('pubspec.yaml')
+          .writeAsStringSync('  dox_auth: any\n', mode: FileMode.append);
+      File('lib/config/auth.dart').writeAsStringSync('var a = AuthConfig();');
+      File('spec.yaml').writeAsStringSync(spec('', ''));
+      await run(<String>['spec.yaml']);
+      File('spec.yaml').writeAsStringSync(spec('', auth));
+      expect(
+        await run(<String>['spec.yaml']),
+        allOf(
+          contains('/api/bs is still open to everyone'),
+          contains('<dynamic>[AuthMiddleware()]'),
+          contains("Remove .preload('bs')"),
+        ),
+      );
+      File('spec.yaml').writeAsStringSync(spec(auth, auth));
+      String out = await run(<String>['spec.yaml']);
+      expect(out, contains('/api/as is still open to everyone'));
+      expect(out, isNot(contains('Remove .preload')));
+      for (String name in <String>['a', 'b']) {
+        File('lib/routes/$name.dart').deleteSync();
+      }
+      await run(<String>['spec.yaml']);
+      expect(await run(<String>['spec.yaml']), isNot(contains('still open')));
+    });
+
+    test('a primary key that is an int is fine', () async {
+      File('lib/app/models/b/b.model.dart')
+        ..createSync(recursive: true)
+        ..writeAsStringSync("@DoxModel(table: 'bs', primaryKeyType: int)");
+      File('spec.yaml')
+          .writeAsStringSync(_model('x: int', '    belongs_to: [b]\n'));
+      await run(<String>['spec.yaml']);
+      expect(exitCode, 0);
+      expect(File('lib/routes/a.dart').existsSync(), isTrue);
+    });
+
+    test('a parent in the app above an old model gets its check', () async {
+      File('spec.yaml').writeAsStringSync(
+        '${_model('x: int')}'
+        '  b:\n    fields:\n      x: int\n    belongs_to: [a|cascade]\n',
+      );
+      await run(<String>['spec.yaml']);
+      File('spec.yaml').writeAsStringSync(
+        'models:\n  b:\n    fields:\n      x: int\n'
+        '    belongs_to: [a|cascade]\n'
+        '  c:\n    fields:\n      x: int\n    belongs_to: [b]\n',
+      );
+      expect(
+        await run(<String>['spec.yaml']),
+        contains(
+          "C().whereIn('b_id', B().where('a_id', a.id).select('id')).count()",
+        ),
+      );
     });
 
     test('says which route an old router does not have', () async {

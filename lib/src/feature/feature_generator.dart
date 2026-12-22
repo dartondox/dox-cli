@@ -178,6 +178,7 @@ class FeatureGenerator {
       }
       if (isPart) _checkOldCode(model, kept, newModels);
       notes.addAll(_missingLines(model, writer, newModels));
+      notes.addAll(_missingParentChecks(model, writer, newModels));
     }
   }
 
@@ -220,9 +221,12 @@ class FeatureGenerator {
         yield 'Add this to $path, and ${parent.keyVariable} to the DTO and '
             'the controller:\n$import\n\n${writer.key(parent)}\n\n'
             '${writer.parentRelation(parent)}\n'
-            'Make a migration that adds the column to ${model.table}. Until '
-            'then, the tests of ${parent.name} fail:\n'
-            '${writer.keyColumn(parent)}';
+            'Make a migration that adds the column to ${model.table}:\n'
+            '${writer.keyColumn(parent)}'
+            '${parent.isNullable ? '' : '\nAdd ${parent.key} to the body in '
+                      'test/${model.name}_test.dart too.'}'
+            '${parent.restricts ? '\nUntil then, the tests of '
+                      '${parent.name} fail.' : ''}';
       }
     }
     for (ModelSpec child in model.hasMany) {
@@ -233,10 +237,29 @@ class FeatureGenerator {
     File routes = File('lib/routes/${model.name}.dart');
     if (routes.existsSync()) {
       String code = routes.readAsStringSync();
+      if (model.auth && !code.contains('AuthMiddleware')) {
+        yield '${model.path} is still open to everyone. Add this to the class '
+            'in ${routes.path}:\n${FeatureWriter.authImport}\n'
+            '${FeatureWriter.authGetter}';
+      }
       for (String action in model.actions) {
         if (_hasWord(code, action)) continue;
         yield '${routes.path} has no route for $action. Add it there and in '
             'the controller.';
+      }
+    }
+    File controller = File(_controllerFile(model.name));
+    if (!model.auth && controller.existsSync()) {
+      String code = controller.readAsStringSync();
+      for (String relation in <String>[
+        for (ParentSpec parent in model.belongsTo)
+          if (parent.model?.auth ?? false) parent.variable,
+        for (ModelSpec child in model.hasMany)
+          if (child.auth) child.plural,
+      ]) {
+        if (!code.contains(".preload('$relation')")) continue;
+        yield '${controller.path} shows $relation to everyone, but they need '
+            "a user. Remove .preload('$relation') there.";
       }
     }
     yield* _missingChecks(
@@ -414,7 +437,7 @@ class FeatureGenerator {
   /// A `belongs_to` makes a number that points to `id`.
   void _checkKeys(FeatureSpec spec) {
     RegExp other = RegExp(
-      r'''@DoxModel\([^)]*\b(primaryKey:\s*['"](?!id['"])|primaryKeyType:\s*(?!int\b))''',
+      r'''@DoxModel\([^)]*\b(primaryKey:\s*['"](?!id['"])|primaryKeyType:(?!\s*int\b))''',
     );
     for (ModelSpec model in spec.models) {
       for (String name in <String>[

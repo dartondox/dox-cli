@@ -6,6 +6,13 @@ import 'feature_test_writer.dart';
 class FeatureWriter {
   const FeatureWriter(this.package);
 
+  static const String authImport = "import 'package:dox_auth/dox_auth.dart';";
+
+  /// the member of a router that lets only users in
+  static const String authGetter =
+      '  @override\n'
+      '  List<dynamic> get middleware => <dynamic>[AuthMiddleware()];';
+
   /// the name of the app package
   final String package;
 
@@ -269,8 +276,7 @@ $fields  const $className({${parameters.join(', ')}});
     String preloads = '$parents$children';
     String imports = _imports(<String>[
       "import 'package:dox_core/dox_core.dart';",
-      if (model.actions.contains('index') ||
-          model.actions.contains('show') && preloads.isNotEmpty)
+      if (model.actions.contains('index'))
         "import 'package:dox_orm/dox_orm.dart' hide Schema;",
       modelImport(model.name),
       if (destroys)
@@ -440,7 +446,7 @@ ${methods.join('\n\n')}
     }
     String imports = _imports(<String>[
       "import 'package:dox_core/dox_core.dart';",
-      if (model.auth) "import 'package:dox_auth/dox_auth.dart';",
+      if (model.auth) authImport,
       "import 'package:$package/app/http/controllers/"
           "${model.name}.controller.dart';",
     ]);
@@ -450,11 +456,7 @@ $imports
 class ${model.className}Router extends Router {
   @override
   String get prefix => '${model.path.substring(1)}';
-${model.auth ? '''
-
-  @override
-  List<dynamic> get middleware => <dynamic>[AuthMiddleware()];
-''' : ''}
+${model.auth ? '\n$authGetter\n' : ''}
   @override
   void register() {
 $routes  }

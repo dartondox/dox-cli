@@ -111,7 +111,9 @@ An update replaces all the fields. A field that is not in the body gets its defa
 
 A field with the name `password` is saved as plain text. Use `Hash.makeAsync` in the controller.
 
-The command never changes your code. It only writes `db/migration/migrations.dart` again, which is a generated list. To add a model, put it in the spec and run the command again. If an old model needs a change for the new one, the command prints the lines that you must add. If you change a field in the spec, change the code and add a migration yourself.
+The command never changes your code. It only writes `db/migration/migrations.dart` again, which is a generated list. To add a model, put it in the spec and run the command again. If an old model needs a change for the new one, the command prints the lines that you must add. If you change a field in the spec, change the code and add a migration yourself. If you set `auth: true` for an old model, its routes stay open until you add the lines that the command prints.
+
+The command knows only the models of the spec and their parents. If a delete also removes rows of a model that is not in the spec, look at the parents of that model yourself.
 
 The tests use the database of `.env`. They delete the rows that they make. The tests make no rows for a model if a required parent is not in the spec, or if a `unique` field has less than 10000 possible values.
 
