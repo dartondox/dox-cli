@@ -245,7 +245,46 @@ void main() {
     file('db/migration/queue.dart').deleteSync();
     write('lib/queue.dart', "var a = QueueConfig(driver: 'database');");
     await run(FakeDart('3.3.0'));
-    expect(output.join('\n'), contains('Make your queue provider extend'));
+    expect(output.join('\n'), contains('(add it with `dart pub add`)'));
+
+    // only a comment names the database
+    write('pubspec.yaml', pubspec);
+    write('pubspec.lock', lock('3.1.1'));
+    write(
+      'lib/queue.dart',
+      "/* QueueConfig(driver: 'database') */ var a = QueueConfig(\n"
+          "  // driver: 'database',\n"
+          "  url: 'redis://a', driver: 'redis' // or driver: 'database'\n);",
+    );
+    await run(FakeDart('3.3.0'));
+    expect(output.join('\n'), isNot(contains('Make your queue provider')));
+
+    // a URL is not a comment
+    write('pubspec.yaml', pubspec);
+    write('pubspec.lock', lock('3.1.1'));
+    write('lib/queue.dart', "QueueConfig(url: 'x://a', driver: 'database');");
+    await run(FakeDart('3.3.0'));
+    expect(output.join('\n'), contains('Make your queue provider'));
+    file('lib/queue.dart').deleteSync();
+
+    // the provider and the tables are both in a part
+    write('pubspec.yaml', pubspec);
+    write('pubspec.lock', lock('3.1.1'));
+    write('db/queue.dart', "part of 'x.dart';\nup(s) => QueueTables.up(s);");
+    List<String> calls = await run(FakeDart('3.3.0'));
+    expect(calls, isNot(contains('pub add dox_queue_database')));
+    expect(output.join('\n'), contains('(add it with `dart pub add`)'));
+  });
+
+  test('stops before any change when a file is not UTF-8', () async {
+    for (String path in <String>['lib/queue_provider.dart', 'build.yaml']) {
+      exitCode = 0;
+      writeQueue();
+      file(path).writeAsBytesSync(<int>[10, 35, 0xE9], mode: FileMode.append);
+      expect(await run(FakeDart('3.3.0')), isEmpty);
+      expect(exitCode, 1);
+      expect(output.last, contains('$path is not a UTF-8 file'));
+    }
   });
 
   test('adds the import after the last one', () async {
