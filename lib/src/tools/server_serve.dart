@@ -498,8 +498,12 @@ Future<void> serverServe({
       setBuilding(true);
       builds.started();
     },
-    // no build runs for a time, so a save does not wait for one
-    onPause: () => setBuilding(false),
+    // no build runs for a time, so a save does not wait for one. Also apply
+    // the files of a build that ended with no "Built" line
+    onPause: () {
+      setBuilding(false);
+      if (changed.isNotEmpty) restartAfter(_debounce);
+    },
     // eg. the app has no build_runner: restart without waiting for builds
     onOff: () {
       withBuilder = false;

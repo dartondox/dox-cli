@@ -85,7 +85,8 @@ class BuilderWatch {
       }
       print(
         '\x1B[33m[Dox] Another build_runner stopped the watch $stops times in '
-        'a row, so dox waits before it starts it again. Is a second '
+        'a row, so dox waits ${pause.inSeconds} seconds before it starts it '
+        'again. Is a second '
         '`dox serve` or `build_runner watch` running?\x1B[0m',
       );
       onPause();

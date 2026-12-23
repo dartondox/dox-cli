@@ -100,7 +100,7 @@ void main() {
     expect(watches.off, 1);
     // the 4th, 5th and 6th stop
     expect(watches.pauses, 3);
-    expect(watches.lines.join(), contains('waits'));
+    expect(watches.lines.join(), contains('dox waits 0 seconds before'));
   });
 
   test('two watches with slow turns also make it wait', () async {
