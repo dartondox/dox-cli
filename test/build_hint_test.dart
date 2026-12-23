@@ -60,4 +60,11 @@ void main(List<String> args) {
     await holder.exitCode;
     expect(hint(), build);
   });
+
+  test('a lock file that can not be opened is not an error', () {
+    File lock = File('${app.path}/.dart_tool/build/lock/build_runner.lock')
+      ..createSync(recursive: true);
+    Process.runSync('chmod', <String>['000', lock.path]);
+    expect(hint(), build);
+  }, testOn: '!windows');
 }

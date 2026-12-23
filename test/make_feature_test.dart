@@ -341,6 +341,34 @@ models:
       );
     });
 
+    test('under a watch it does not say to wait for the build end', () async {
+      File lock = File('.dart_tool/build/lock/build_runner.lock')
+        ..createSync(recursive: true);
+      File('hold.dart').writeAsStringSync(
+        "import 'dart:io';\n"
+        'void main(List<String> args) {\n'
+        '  File(args[0]).openSync(mode: FileMode.append)'
+        '.lockSync(FileLock.exclusive);\n'
+        "  print('locked');\n"
+        '  stdin.readLineSync();\n'
+        '}\n',
+      );
+      Process holder = await Process.start(
+        Platform.resolvedExecutable,
+        <String>['hold.dart', lock.path],
+      );
+      addTearDown(holder.kill);
+      await holder.stdout.first;
+      String out = await run(<String>['spec.yaml']);
+      expect(
+        out,
+        contains(
+          'When the generated files are there, run `dox migrate`, then '
+          '`dart test`.',
+        ),
+      );
+    });
+
     test('writes the files, and a second run changes nothing', () async {
       await run(<String>['spec.yaml']);
       expect(exitCode, 0);

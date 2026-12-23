@@ -104,8 +104,8 @@ class FeatureGenerator {
       String migrate = migrates ? '`dox migrate`, then ' : '';
       if (isBuildRunnerRunning()) {
         print(
-          'build_runner runs now, so do not start a second build. When it '
-          'ends, run $migrate`dart test`.',
+          'build_runner runs now, so do not start a second build. When the '
+          'generated files are there, run $migrate`dart test`.',
         );
       } else {
         String next = migrates ? ', then `dox migrate`' : '';

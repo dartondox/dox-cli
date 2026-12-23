@@ -10,9 +10,11 @@ class BuilderWatch {
   BuilderWatch({
     required this.start,
     required this.onStart,
+    required this.onPause,
     required this.onOff,
     required this.isStopping,
     this.delay = const Duration(seconds: 1),
+    this.pause = const Duration(minutes: 1),
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
@@ -22,6 +24,9 @@ class BuilderWatch {
   /// Runs before each start: a build runs now.
   final void Function() onStart;
 
+  /// Runs before a long wait with no watch.
+  final void Function() onPause;
+
   /// Runs when there is no watch any more.
   final void Function() onOff;
 
@@ -29,26 +34,40 @@ class BuilderWatch {
   final bool Function() isStopping;
 
   final Duration delay;
+
+  /// The wait after more than [_quickStops] stops in a row.
+  final Duration pause;
   final DateTime Function() _now;
 
-  /// Two watches of one app replace each other with no end, so there is a
-  /// limit: [_limit] restarts in [_window].
-  static const int _limit = 3;
-  static const Duration _window = Duration(seconds: 60);
-
-  final List<DateTime> _restarts = <DateTime>[];
+  /// A watch that another build_runner stops before [_stable] is one more
+  /// stop in a row. After [_quickStops] of them, dox waits [pause] before
+  /// each start. So two watches of one app can not replace each other fast,
+  /// and a few builds of the user never turn code generation off. 2 minutes
+  /// is longer than a turn of two watches: [pause] and the time that a
+  /// watch needs to start.
+  static const int _quickStops = 3;
+  static const Duration _stable = Duration(minutes: 2);
 
   /// Ends when the watch is off.
   Future<void> run() async {
+    int stops = 0;
     while (!isStopping()) {
       onStart();
+      DateTime begin = _now();
       int code;
       try {
-        code = await (await start()).exitCode;
+        Process process = await start();
+        // the stop signal came while the process started
+        if (isStopping()) {
+          process.kill();
+          return;
+        }
+        code = await process.exitCode;
       } catch (e) {
         _off('build_runner did not start: $e');
         return;
       }
+      DateTime end = _now();
       // Ctrl+C also ends the watch, a short time before dox knows it
       await Future<void>.delayed(delay);
       if (isStopping()) return;
@@ -56,20 +75,21 @@ class BuilderWatch {
         _off('build_runner stopped with exit code $code.');
         return;
       }
-      DateTime now = _now();
-      _restarts.removeWhere((DateTime t) => now.difference(t) >= _window);
-      if (_restarts.length >= _limit) {
-        _off(
-          'Another build_runner stopped the watch too many times. Is a '
-          'second `dox serve` or `build_runner watch` running?',
+      stops = end.difference(begin) >= _stable ? 1 : stops + 1;
+      if (stops <= _quickStops) {
+        print(
+          '\x1B[34m[Dox] Another build_runner command stopped the watch, '
+          'dox starts it again..\x1B[0m',
         );
-        return;
+        continue;
       }
-      _restarts.add(now);
       print(
-        '\x1B[34m[Dox] Another build_runner command stopped the watch, '
-        'dox starts it again..\x1B[0m',
+        '\x1B[33m[Dox] Another build_runner stopped the watch $stops times in '
+        'a row, so dox waits before it starts it again. Is a second '
+        '`dox serve` or `build_runner watch` running?\x1B[0m',
       );
+      onPause();
+      await Future<void>.delayed(pause);
     }
   }
 

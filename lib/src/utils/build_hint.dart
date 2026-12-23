@@ -5,7 +5,13 @@ import 'dart:io';
 bool isBuildRunnerRunning({String root = '.'}) {
   File lock = File('$root/.dart_tool/build/lock/build_runner.lock');
   if (!lock.existsSync()) return false;
-  RandomAccessFile file = lock.openSync(mode: FileMode.append);
+  RandomAccessFile file;
+  try {
+    file = lock.openSync(mode: FileMode.append);
+  } on FileSystemException {
+    // not known: the caller then prints the normal hint
+    return false;
+  }
   try {
     file.lockSync(FileLock.exclusive);
     file.unlockSync();
