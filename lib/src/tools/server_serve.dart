@@ -1026,6 +1026,7 @@ Future<int> buildBuilder() => _run('dart', buildRunnerBuildArgs);
 ///   build/bundle/bin/queue      queue worker, when bin/queue.dart exists
 ///   build/bundle/bin/schedule   scheduler, when bin/schedule.dart exists
 ///   build/bundle/lib/           native libraries from build hooks (eg. SQLite)
+///                               and, on Linux, the code of each program
 ///   build/bundle/db/            migrations, read at start (no SQLite files)
 ///   build/bundle/.env.example   copy it to .env or set env vars
 ///
@@ -1071,7 +1072,7 @@ Future<void> buildServer() async {
       exitCode = 1;
       return;
     }
-    File('build/$name/bundle/bin/$name').copySync('build/bundle/bin/$name');
+    addToBundle(Directory('build/$name/bundle'), Directory('build/bundle'));
     Directory('build/$name').deleteSync(recursive: true);
   }
 
@@ -1087,6 +1088,21 @@ Future<void> buildServer() async {
     '\x1B[32m[Dox] Built build/bundle. Run it with: '
     'cd build/bundle && ./bin/server\x1B[0m',
   );
+}
+
+/// Copies the files of the bundle of one program into the bundle [to].
+/// The binary is not always the full program: on Linux its code is in
+/// `lib/libdartaot<name>.so`, and on Windows its name ends with `.exe`.
+/// A native library that two programs use has one name, so it is in
+/// [to] one time.
+void addToBundle(Directory from, Directory to) {
+  for (FileSystemEntity entity in from.listSync(recursive: true)) {
+    if (entity is! File) continue;
+    String relative = path.relative(entity.path, from: from.path);
+    File target = File(path.join(to.path, relative));
+    target.parent.createSync(recursive: true);
+    entity.copySync(target.path);
+  }
 }
 
 /// run a command with its output shown, return the exit code
