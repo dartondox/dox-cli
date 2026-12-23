@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Fix: under `dox serve`, a second build_runner command (for example `dox build_runner:build`) stopped the build_runner watch, and no `.g.dart` file came until a restart. `dox serve` now starts the watch again. If build_runner stops for another cause, `dox serve` tells you.
+- Changed: when build_runner runs, the `make:*` commands do not tell you to start a second build.
 - Fix: the last message of `dox make:feature` did not show `dox migrate`. It now shows the steps in this order: `dox build_runner:build`, `dox migrate`, `dart test`.
 - Fix: `dox route:list` and `dox describe` did not show the folders of `Route.staticFiles`. They now show each folder with the method `STATIC`. This needs dox_core 3.3.0 or later.
 - Fix: `dox describe` did not show the path parameters of a route. Each route with parameters now has a `params` list, with the name and, if it is known, the schema.

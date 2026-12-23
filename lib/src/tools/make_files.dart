@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:yaml/yaml.dart';
 
 import '../utils/args.dart';
+import '../utils/build_hint.dart';
 import '../utils/utils.dart';
 
 /// Write the new files [created] (path => text) and change the files
@@ -94,7 +95,7 @@ class $className extends DoxProvider {
 }
 ''');
   if (done) {
-    print('Run `dox build_runner:build` to add it to the container.');
+    printBuildHint('add it to the container');
   }
   return done;
 }

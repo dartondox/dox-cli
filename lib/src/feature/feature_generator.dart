@@ -7,6 +7,7 @@ import '../utils/run_script.dart';
 import '../utils/utils.dart';
 import 'feature_spec.dart';
 import 'feature_writer.dart';
+import '../utils/build_hint.dart';
 
 /// `dox make:feature <spec.yaml> [--dry-run]`: writes the models, migrations,
 /// DTOs, controllers, routes and tests of a spec file.
@@ -100,8 +101,16 @@ class FeatureGenerator {
     if (dryRun) {
       print('Dry run: nothing was written.');
     } else if (created.isNotEmpty) {
-      String migrate = migrates ? ', then `dox migrate`' : '';
-      print('Run `dox build_runner:build`$migrate, then `dart test`.');
+      String migrate = migrates ? '`dox migrate`, then ' : '';
+      if (isBuildRunnerRunning()) {
+        print(
+          'build_runner runs now, so do not start a second build. When it '
+          'ends, run $migrate`dart test`.',
+        );
+      } else {
+        String next = migrates ? ', then `dox migrate`' : '';
+        print('Run `dox build_runner:build`$next, then `dart test`.');
+      }
     } else {
       print('Nothing to do: every file is there.');
     }

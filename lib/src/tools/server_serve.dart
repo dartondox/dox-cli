@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dox/src/tools/build_tracker.dart';
+import 'package:dox/src/tools/builder_watch.dart';
 import 'package:dox/src/tools/file_dates.dart';
 import 'package:dox/src/tools/live_reload.dart';
 import 'package:path/path.dart' as path;
@@ -465,12 +466,8 @@ Future<void> serverServe({
   // or when the server stops.
   await ready.future.timeout(const Duration(seconds: 10), onTimeout: () {});
   if (_stopping) return;
-  // the first build has no "Starting build" line
-  setBuilding(true);
-  builds.started();
-  Process builder;
-  try {
-    builder = await watchBuilder(
+  Future<Process> watch() {
+    return watchBuilder(
       // build_runner is still working: wait longer
       onOutput: () {
         if (building) setBuilding(true);
@@ -490,19 +487,26 @@ Future<void> serverServe({
         if (changed.isNotEmpty) restartAfter(Duration.zero);
       },
     );
-  } catch (e) {
-    print('\x1B[31m[Dox] build_runner did not start: $e\x1B[0m');
-    withBuilder = false;
-    setBuilding(false);
-    return;
   }
-  // eg. the app has no build_runner: restart without waiting for builds
-  builder.exitCode.then((_) {
-    withBuilder = false;
-    buildFailed = false;
-    setBuilding(false);
-    if (changed.isNotEmpty) restartAfter(_debounce);
-  });
+
+  BuilderWatch builderWatch = BuilderWatch(
+    start: watch,
+    isStopping: () => _stopping,
+    // the first build of a watch has no "Starting build" line
+    onStart: () {
+      buildFailed = false;
+      setBuilding(true);
+      builds.started();
+    },
+    // eg. the app has no build_runner: restart without waiting for builds
+    onOff: () {
+      withBuilder = false;
+      buildFailed = false;
+      setBuilding(false);
+      if (changed.isNotEmpty) restartAfter(_debounce);
+    },
+  );
+  unawaited(builderWatch.run());
 }
 
 /// Runs [job] one at a time. A [run] while the job runs does not start a

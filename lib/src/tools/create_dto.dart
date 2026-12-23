@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../utils/build_hint.dart';
 import '../utils/utils.dart';
 
 String _getSample(String className, String filename) {
@@ -40,6 +41,6 @@ bool createDto(String filename) {
   file.createSync(recursive: true);
   file.writeAsStringSync(_getSample(className, filename), mode: FileMode.write);
   print('\x1B[32m$dtoName created successfully.\x1B[0m');
-  print('Run `dox build_runner:build` to make $filename/$filename.dto.g.dart.');
+  printBuildHint('make $filename/$filename.dto.g.dart');
   return true;
 }
