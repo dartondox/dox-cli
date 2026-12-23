@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Fix: `dox route:list` and `dox describe` did not show the folders of `Route.staticFiles`. They now show each folder with the method `STATIC`. This needs dox_core 3.3.0 or later.
+- Fix: `dox describe` did not show the path parameters of a route. Each route with parameters now has a `params` list, with the name and, if it is known, the schema.
 - Fix: on Linux, the queue worker and the scheduler of a `dox build` bundle did not start (`work is not an AOT snapshot`). `dox build` now copies the libraries of each program into `build/bundle/lib`.
 - Fix: a package command can now start the `dox` CLI again when `dox` is not on PATH. `dox audit` uses this.
 - New: `dox project:upgrade` moves your app to Dox 3.3 or later. It raises the versions of the Dox packages, makes the necessary code changes, runs build_runner and `dart analyze`, and tells you what to check by hand. If your app can not get dox_core 3.3.0, the command puts `pubspec.yaml` and `pubspec.lock` back. `--dry-run` shows the plan and changes nothing.
