@@ -331,6 +331,16 @@ models:
       expect(snapshot(), old);
     });
 
+    test('ends with the steps to run, with the migration', () async {
+      String out = await run(<String>['spec.yaml']);
+      expect(
+        out,
+        contains(
+          'Run `dox build_runner:build`, then `dox migrate`, then `dart test`.',
+        ),
+      );
+    });
+
     test('writes the files, and a second run changes nothing', () async {
       await run(<String>['spec.yaml']);
       expect(exitCode, 0);

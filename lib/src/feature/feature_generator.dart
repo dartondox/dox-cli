@@ -100,7 +100,8 @@ class FeatureGenerator {
     if (dryRun) {
       print('Dry run: nothing was written.');
     } else if (created.isNotEmpty) {
-      print('Run `dox build_runner:build`, then `dart test`.');
+      String migrate = migrates ? ', then `dox migrate`' : '';
+      print('Run `dox build_runner:build`$migrate, then `dart test`.');
     } else {
       print('Nothing to do: every file is there.');
     }

@@ -1,5 +1,6 @@
 ## Unreleased
 
+- Fix: the last message of `dox make:feature` did not show `dox migrate`. It now shows the steps in this order: `dox build_runner:build`, `dox migrate`, `dart test`.
 - Fix: `dox route:list` and `dox describe` did not show the folders of `Route.staticFiles`. They now show each folder with the method `STATIC`. This needs dox_core 3.3.0 or later.
 - Fix: `dox describe` did not show the path parameters of a route. Each route with parameters now has a `params` list, with the name and, if it is known, the schema.
 - Fix: on Linux, the queue worker and the scheduler of a `dox build` bundle did not start (`work is not an AOT snapshot`). `dox build` now copies the libraries of each program into `build/bundle/lib`.
