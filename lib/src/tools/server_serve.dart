@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dox/src/tools/build_tracker.dart';
+import 'package:dox/src/tools/builder_watch.dart';
 import 'package:dox/src/tools/file_dates.dart';
 import 'package:dox/src/tools/live_reload.dart';
 import 'package:path/path.dart' as path;
@@ -465,12 +466,8 @@ Future<void> serverServe({
   // or when the server stops.
   await ready.future.timeout(const Duration(seconds: 10), onTimeout: () {});
   if (_stopping) return;
-  // the first build has no "Starting build" line
-  setBuilding(true);
-  builds.started();
-  Process builder;
-  try {
-    builder = await watchBuilder(
+  Future<Process> watch() {
+    return watchBuilder(
       // build_runner is still working: wait longer
       onOutput: () {
         if (building) setBuilding(true);
@@ -490,19 +487,32 @@ Future<void> serverServe({
         if (changed.isNotEmpty) restartAfter(Duration.zero);
       },
     );
-  } catch (e) {
-    print('\x1B[31m[Dox] build_runner did not start: $e\x1B[0m');
-    withBuilder = false;
-    setBuilding(false);
-    return;
   }
-  // eg. the app has no build_runner: restart without waiting for builds
-  builder.exitCode.then((_) {
-    withBuilder = false;
-    buildFailed = false;
-    setBuilding(false);
-    if (changed.isNotEmpty) restartAfter(_debounce);
-  });
+
+  BuilderWatch builderWatch = BuilderWatch(
+    start: watch,
+    isStopping: () => _stopping,
+    // the first build of a watch has no "Starting build" line
+    onStart: () {
+      buildFailed = false;
+      setBuilding(true);
+      builds.started();
+    },
+    // no build runs for a time, so a save does not wait for one. Also apply
+    // the files of a build that ended with no "Built" line
+    onPause: () {
+      setBuilding(false);
+      if (changed.isNotEmpty) restartAfter(_debounce);
+    },
+    // eg. the app has no build_runner: restart without waiting for builds
+    onOff: () {
+      withBuilder = false;
+      buildFailed = false;
+      setBuilding(false);
+      if (changed.isNotEmpty) restartAfter(_debounce);
+    },
+  );
+  unawaited(builderWatch.run());
 }
 
 /// Runs [job] one at a time. A [run] while the job runs does not start a
@@ -1026,6 +1036,7 @@ Future<int> buildBuilder() => _run('dart', buildRunnerBuildArgs);
 ///   build/bundle/bin/queue      queue worker, when bin/queue.dart exists
 ///   build/bundle/bin/schedule   scheduler, when bin/schedule.dart exists
 ///   build/bundle/lib/           native libraries from build hooks (eg. SQLite)
+///                               and, on Linux, the code of each program
 ///   build/bundle/db/            migrations, read at start (no SQLite files)
 ///   build/bundle/.env.example   copy it to .env or set env vars
 ///
@@ -1071,7 +1082,7 @@ Future<void> buildServer() async {
       exitCode = 1;
       return;
     }
-    File('build/$name/bundle/bin/$name').copySync('build/bundle/bin/$name');
+    addToBundle(Directory('build/$name/bundle'), Directory('build/bundle'));
     Directory('build/$name').deleteSync(recursive: true);
   }
 
@@ -1087,6 +1098,21 @@ Future<void> buildServer() async {
     '\x1B[32m[Dox] Built build/bundle. Run it with: '
     'cd build/bundle && ./bin/server\x1B[0m',
   );
+}
+
+/// Copies the files of the bundle of one program into the bundle [to].
+/// The binary is not always the full program: on Linux its code is in
+/// `lib/libdartaot<name>.so`, and on Windows its name ends with `.exe`.
+/// A native library that two programs use has one name, so it is in
+/// [to] one time.
+void addToBundle(Directory from, Directory to) {
+  for (FileSystemEntity entity in from.listSync(recursive: true)) {
+    if (entity is! File) continue;
+    String relative = path.relative(entity.path, from: from.path);
+    File target = File(path.join(to.path, relative));
+    target.parent.createSync(recursive: true);
+    entity.copySync(target.path);
+  }
 }
 
 /// run a command with its output shown, return the exit code

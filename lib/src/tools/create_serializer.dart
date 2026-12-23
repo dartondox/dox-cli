@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import '../utils/args.dart';
+import '../utils/build_hint.dart';
 import '../utils/utils.dart';
 import 'package_commands.dart';
 
@@ -125,7 +126,7 @@ bool createSerializer(String filename, {bool folder = false, bool? fast}) {
   );
   print('\x1B[32m$serializerName created successfully.\x1B[0m');
   if (withSerialize) {
-    print('Run `dox build_runner:build` to make $serializerName.g.dart.');
+    printBuildHint('make $serializerName.g.dart');
   }
   return true;
 }

@@ -191,6 +191,7 @@ ${docs ? _docsSetup(registry) : ''}  List<Map<String, Object?>> out = <Map<Strin
             for (Object? g in Dox().config.globalMiddleware) _text(g),
         ],
       },
+    ..._statics(loaded),
   ];
   Map<String, Object?> result = <String, Object?>{
     'routes': out,
@@ -229,6 +230,27 @@ Map<String, Object?> _route(RouteData r, String method) {
 String _text(Object? item) {
   return item is Function ? item.toString() : '\${item.runtimeType}';
 }
+
+/// the folders of `Route.staticFiles`. They have no middleware.
+List<Map<String, Object?>> _statics(dynamic loaded) {
+  List<dynamic> folders;
+  try {
+    folders = loaded.statics as List<dynamic>;
+  } on NoSuchMethodError {
+    // an older dox_core does not give them
+    return <Map<String, Object?>>[];
+  }
+  String app = '\${Directory.current.path}\${Platform.pathSeparator}';
+  return <Map<String, Object?>>[
+    for (dynamic folder in folders)
+      <String, Object?>{
+        'method': 'STATIC',
+        'path': '\${folder.domain ?? ''}/\${folder.prefix.join('/')}',
+        'handler': (folder.root as String).replaceFirst(app, ''),
+        'middleware': <String>[],
+      },
+  ];
+}
 ${docs ? _shapeSource : ''}''';
   }
 
@@ -257,13 +279,29 @@ late OpenApiRouteReader reader;
 
 /// what the route reads and gives, from the code of its controller
 Map<String, Object?> _shape(RouteData r) {
-  if (r.isWebSocket || !PathConverter.isSupportedMethod(r.method)) {
-    return <String, Object?>{};
-  }
+  const SchemaResolver resolver = SchemaResolver();
+  RouteDoc? doc;
   try {
-    RouteDoc? doc = reader.read(r);
-    if (doc == null) return <String, Object?>{};
-    const SchemaResolver resolver = SchemaResolver();
+    if (!r.isWebSocket && PathConverter.isSupportedMethod(r.method)) {
+      doc = reader.read(r);
+    }
+  } catch (_) {
+    // no docs for this route: it is still in the list
+  }
+  Map<String, Object?> shape = <String, Object?>{
+    // the names come from the path, the types from the docs
+    if (r.paramNames.isNotEmpty)
+      'params': <Map<String, Object?>>[
+        for (String name in r.paramNames)
+          <String, Object?>{
+            'name': name,
+            if (doc?.params[name] != null)
+              'schema': resolver.resolve(doc!.params[name]!),
+          },
+      ],
+  };
+  try {
+    if (doc == null) return shape;
     Object? request = doc.body ?? doc.query;
     Object? answer;
     for (MapEntry<int, ResponseDoc> entry in doc.responses.entries) {
@@ -271,14 +309,14 @@ Map<String, Object?> _shape(RouteData r) {
       answer ??= entry.value.schema;
     }
     return <String, Object?>{
+      ...shape,
       'operation': doc.operationId,
       if (request != null) 'request': resolver.resolve(request),
       if (request != null) 'request_in': doc.body == null ? 'query' : 'body',
       if (answer != null) 'response': resolver.resolve(answer),
     };
   } catch (_) {
-    // no docs for this route: it is still in the list
-    return <String, Object?>{};
+    return shape;
   }
 }
 ''';
@@ -323,7 +361,8 @@ class RouteRow {
   /// `Class.method` when the docs know the controller, else another text
   final String? operation;
 
-  /// `request`, `request_in` and `response`, only the ones that are known
+  /// `params`, `request`, `request_in` and `response`, only the ones that
+  /// are known
   final Map<String, Object?> shape;
 
   /// from one item of the script JSON. The script sends the raw
@@ -346,7 +385,12 @@ class RouteRow {
       ],
       operation: json['operation'] as String?,
       shape: <String, Object?>{
-        for (String key in const <String>['request', 'request_in', 'response'])
+        for (String key in const <String>[
+          'params',
+          'request',
+          'request_in',
+          'response',
+        ])
           if (json[key] != null) key: json[key],
       },
     );

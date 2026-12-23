@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../utils/build_hint.dart';
 import '../utils/utils.dart';
 
 String _getSample(String className) {
@@ -78,6 +79,6 @@ bool createJob(String name) {
       'and make your queue provider extend DatabaseQueueProvider.',
     );
   }
-  print('Run `dox build_runner:build` to make lib/generated/jobs.g.dart.');
+  printBuildHint('make lib/generated/jobs.g.dart');
   return true;
 }

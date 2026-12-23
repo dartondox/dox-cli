@@ -1,16 +1,20 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 /// `dart run <script> <args>` in the app, with the output on this terminal.
 /// stdin, stdout and stderr go straight to the child.
+/// `DOX_CLI` tells the script how to start this CLI again, see [cliCommand].
 /// SIGINT and SIGTERM are sent on to the child, so a long job like
 /// `queue:work` can stop by itself. Returns the exit code of the child.
 Future<int> runScript(String script, List<String> args) async {
-  Process process = await Process.start(dartExecutable(), <String>[
-    'run',
-    script,
-    ...args,
-  ], mode: ProcessStartMode.inheritStdio);
+  Process process = await Process.start(
+    dartExecutable(),
+    <String>['run', script, ...args],
+    environment: <String, String>{'DOX_CLI': jsonEncode(await cliCommand())},
+    mode: ProcessStartMode.inheritStdio,
+  );
 
   List<StreamSubscription<ProcessSignal>> subscriptions =
       <StreamSubscription<ProcessSignal>>[];
@@ -41,4 +45,20 @@ String dartExecutable() {
   return exe.split(Platform.pathSeparator).last.startsWith('dart')
       ? exe
       : 'dart';
+}
+
+/// The command that starts this CLI again. It works when `dox` is not on
+/// PATH, like with `dart run` or `dart pub global run`.
+Future<List<String>> cliCommand() async {
+  String exe = Platform.resolvedExecutable;
+  // a compiled `dox` is the full program
+  if (!exe.split(Platform.pathSeparator).last.startsWith('dart')) {
+    return <String>[exe];
+  }
+  Uri? packages = await Isolate.packageConfig;
+  return <String>[
+    exe,
+    if (packages != null) '--packages=${packages.toFilePath()}',
+    Platform.script.toFilePath(),
+  ];
 }
