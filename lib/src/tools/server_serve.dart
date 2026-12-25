@@ -285,7 +285,8 @@ Future<void> serverServe({
       bool wasBuilt = builds.upToDate;
       dates.compiling();
       replaced = false;
-      loading = loaded;
+      // a hot reload of the VM does not make the data of these files again
+      loading = live ? loaded : null;
       ReloadResult result = liveEntry == null
           ? await reloadServer(uri)
           : await reloadLive(

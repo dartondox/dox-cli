@@ -335,6 +335,29 @@ void main() {
     }
     expect(lines, <String>['ext.dox.live.hold', 'ext.dox.live.release']);
 
+    // a connection that fails, and one that is lost, opens again
+    lines.clear();
+    int opened = 0;
+    VmService? last;
+    hold = LiveHold((String uri) async {
+      if (++opened == 1) throw const SocketException('not yet');
+      return last = await vmServiceConnectUri(
+        convertToWebSocketUrl(serviceProtocolUrl: Uri.parse(uri)).toString(),
+      );
+    });
+    hold.open(uri);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    for (int calls = 1; calls <= 2; calls++) {
+      hold.hold();
+      for (int i = 0; i < 100 && lines.length < calls; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(lines, hasLength(calls));
+      await last!.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(opened, 3);
+
     // saved after its build: nothing starts, and no error is shown
     result = await reloadLive(uri, compiler, 'main.dart', isOld: () => true);
     expect(result.isOld, isTrue);

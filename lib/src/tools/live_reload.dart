@@ -214,7 +214,21 @@ class LiveHold {
 
   void open(String uri) {
     _uri = uri;
-    _live = _find(uri)..ignore();
+    _live = null;
+    _connected(uri).ignore();
+  }
+
+  /// The connection to the server. A lost one opens again on the next save.
+  Future<LiveReload> _connected(String uri) {
+    Future<LiveReload>? open = _live;
+    if (open != null) return open;
+    Future<LiveReload> found = _live = _find(uri);
+    void lost(Object? _) {
+      if (identical(_live, found)) _live = null;
+    }
+
+    found.then((LiveReload live) => live.vm.onDone.then(lost), onError: lost);
+    return found;
   }
 
   Future<LiveReload> _find(String uri) async {
@@ -231,16 +245,8 @@ class LiveHold {
   Future<void> _call(String command) async {
     String? uri = _uri;
     if (uri == null) return;
-    Future<LiveReload> found = _live ??= _find(uri);
-    LiveReload live;
     try {
-      live = await found;
-    } on Object {
-      // the next save tries again
-      if (identical(_live, found)) _live = null;
-      return;
-    }
-    try {
+      LiveReload live = await _connected(uri);
       await live.vm.callServiceExtension(
         'ext.dox.live.$command',
         isolateId: live.supervisor,
