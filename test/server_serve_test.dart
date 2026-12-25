@@ -252,8 +252,10 @@ void main() {
       running--;
     });
     Future<void> first = runner.run();
+    expect(runner.isPending, isFalse);
     // three saves while the first job still runs
     await runner.run();
+    expect(runner.isPending, isTrue);
     await runner.run();
     await runner.run();
     gate.complete();
@@ -261,6 +263,7 @@ void main() {
     expect(most, 1, reason: 'two jobs ran at the same time');
     // the saves during the first job give exactly one more run
     expect(runs, 2);
+    expect(runner.isPending, isFalse);
   });
 
   test('SerialRunner keeps going after a job throws', () async {
