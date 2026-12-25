@@ -43,6 +43,8 @@ CommandRegistry.addCommand(
 - **minArgs**: Minimum number of arguments required
 - **maxArgs**: Maximum number of arguments allowed (-1 for unlimited)
 - **aliases**: Optional list of alternative command names
+- **options**: Optional flags of the command, each with a short text. `dox help <command>` lists them. They do not count for minArgs and maxArgs
+- **strictOptions**: Optional. When true, the command refuses a flag that is not in options
 - **function**: The actual function that executes the command
 
 ### 3. Available Categories

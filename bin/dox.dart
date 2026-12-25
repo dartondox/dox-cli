@@ -36,18 +36,8 @@ Future<void> _executeCommand(String command, List<String> args) async {
     return;
   }
 
-  if (!commandDefinition.validateArgs(args)) {
-    print('Invalid number of arguments for command "$command".');
-    print(
-      'Expected: ${commandDefinition.minArgs}${commandDefinition.maxArgs != -1 ? ' to ${commandDefinition.maxArgs}' : '+'} arguments',
-    );
-    print('Received: ${args.length} arguments');
-    exitCode = 1;
-    return;
-  }
-
   try {
-    await commandDefinition.function(args);
+    await commandDefinition.execute(command, args);
   } catch (e) {
     print(e);
     exitCode = 1;
