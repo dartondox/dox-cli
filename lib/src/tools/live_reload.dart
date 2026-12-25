@@ -210,25 +210,38 @@ class LiveHold {
 
   final Future<VmService> Function(String uri) _connect;
   String? _uri;
-  Future<LiveReload?>? _live;
+  Future<LiveReload>? _live;
 
   void open(String uri) {
     _uri = uri;
     _live = _find(uri)..ignore();
   }
 
-  Future<LiveReload?> _find(String uri) async {
-    return LiveReload.find(await _connect(uri));
+  Future<LiveReload> _find(String uri) async {
+    VmService vm = await _connect(uri);
+    LiveReload? live = await LiveReload.find(vm);
+    if (live != null) return live;
+    await vm.dispose();
+    throw StateError('no LiveServer');
   }
 
   void hold() => unawaited(_call('hold'));
   void release() => unawaited(_call('release'));
 
   Future<void> _call(String command) async {
-    if (_uri == null) return;
+    String? uri = _uri;
+    if (uri == null) return;
+    Future<LiveReload> found = _live ??= _find(uri);
+    LiveReload live;
     try {
-      LiveReload? live = await _live;
-      await live?.vm.callServiceExtension(
+      live = await found;
+    } on Object {
+      // the next save tries again
+      if (identical(_live, found)) _live = null;
+      return;
+    }
+    try {
+      await live.vm.callServiceExtension(
         'ext.dox.live.$command',
         isolateId: live.supervisor,
       );

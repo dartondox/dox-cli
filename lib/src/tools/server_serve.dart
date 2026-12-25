@@ -163,6 +163,8 @@ Future<void> serverServe({
   bool ownPort = false;
   // the new code that already starts for a long time, next to the old one
   LiveReload? starting;
+  // the generated files that the reload that runs has read
+  Map<String, String>? loading;
   // a newer save replaces the code of the reload that runs
   bool replaced = false;
   // the server that dox itself stops, for a restart
@@ -283,6 +285,7 @@ Future<void> serverServe({
       bool wasBuilt = builds.upToDate;
       dates.compiling();
       replaced = false;
+      loading = loaded;
       ReloadResult result = liveEntry == null
           ? await reloadServer(uri)
           : await reloadLive(
@@ -310,6 +313,7 @@ Future<void> serverServe({
             );
       dates.compiled();
       starting = null;
+      loading = null;
       // Ctrl+C ended the reload
       if (_stopping) return;
       if (replaced && result.startError != null) {
@@ -421,7 +425,10 @@ Future<void> serverServe({
   }
 
   retry = () {
-    changed.removeWhere((String file) => sameGenerated(file, root, generated));
+    // a file event of a build can come late: the code that starts has it
+    changed.removeWhere(
+      (String file) => sameGenerated(file, root, loading ?? generated),
+    );
     if (changed.isNotEmpty) endStart();
     runner.run();
   };
