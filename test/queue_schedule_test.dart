@@ -38,6 +38,20 @@ void main() {
     return out.toString();
   }
 
+  /// run a command line like `bin/dox.dart` does
+  Future<String> dox(String command, List<String> args) async {
+    StringBuffer out = StringBuffer();
+    await runZoned(
+      () => CommandRegistry.findCommand(command)!.execute(command, args),
+      zoneSpecification: ZoneSpecification(
+        print: (Zone self, ZoneDelegate parent, Zone zone, String line) {
+          out.writeln(line);
+        },
+      ),
+    );
+    return out.toString();
+  }
+
   /// a fake script that writes its args to args.txt and exits with 3
   void fakeScript(String path) {
     File('${tempDir.path}/$path')
@@ -168,6 +182,77 @@ void main(List<String> args) {
           reason: name,
         );
       }
+    });
+
+    test('a flag that the command does not use is refused', () async {
+      fakeScript('bin/queue.dart');
+      const List<(String, List<String>, String)> cases =
+          <(String, List<String>, String)>[
+            (
+              'queue:clear',
+              <String>['--connection=db', '--queue=emails'],
+              '--queue',
+            ),
+            ('queue:clear', <String>['--queue=emails'], '--queue'),
+            ('queue:prune-failed', <String>['--unfinished=1'], '--unfinished'),
+            ('queue:prune-batches', <String>['--queue=x'], '--queue'),
+            ('queue:flush', <String>['--hours=1'], '--hours'),
+            ('queue:failed', <String>['--once'], '--once'),
+            ('queue:retry', <String>['7', '--queue=x'], '--queue'),
+            ('queue:forget', <String>['7', '--queue=x'], '--queue'),
+            ('queue:restart', <String>['--queue=x'], '--queue'),
+          ];
+      for (var (String command, List<String> args, String flag) in cases) {
+        exitCode = 0;
+        String out = await dox(command, args);
+        expect(out, contains('Unknown option $flag for $command.'));
+        expect(out, contains('dox help $command'));
+        expect(exitCode, 1, reason: '$command $args');
+        expect(File('args.txt').existsSync(), isFalse, reason: command);
+      }
+    });
+
+    test('queue:prune-failed refuses a plain word', () async {
+      fakeScript('bin/queue.dart');
+      for (List<String> args in const <List<String>>[
+        <String>['48'],
+        <String>['48', '--connection=db'],
+      ]) {
+        exitCode = 0;
+        String out = await dox('queue:prune-failed', args);
+        expect(out, contains('Usage: queue:prune-failed'));
+        expect(exitCode, 1);
+        expect(File('args.txt').existsSync(), isFalse);
+      }
+    });
+
+    test('--connection with a space works for every queue command', () async {
+      fakeScript('bin/queue.dart');
+      const Map<String, List<String>> cases = <String, List<String>>{
+        'queue:work': <String>[],
+        'queue:failed': <String>[],
+        'queue:retry': <String>['7'],
+        'queue:forget': <String>['7'],
+        'queue:flush': <String>[],
+        'queue:clear': <String>['emails'],
+        'queue:restart': <String>[],
+        'queue:prune-failed': <String>[],
+        'queue:prune-batches': <String>[],
+      };
+      for (MapEntry<String, List<String>> c in cases.entries) {
+        await dox(c.key, <String>[...c.value, '--connection', 'db']);
+        String sub = c.key.split(':').last;
+        expect(
+          File('args.txt').readAsStringSync(),
+          [sub, ...c.value, '--connection=db'].join('|'),
+        );
+      }
+    });
+
+    test('the argument count message does not count the flags', () async {
+      String out = await dox('queue:retry', <String>['--connection=db']);
+      expect(out, contains('Received: 0 arguments'));
+      expect(exitCode, 1);
     });
 
     test('queue:prune-failed --hours 48 with --connection', () async {

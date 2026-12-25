@@ -58,20 +58,6 @@ const Map<String, String> _workOptions = <String, String>{
   ..._connection,
 };
 
-/// `--hours 48`, with a space, is sent as `--hours=48`
-List<String> _joinValues(List<String> args, Set<String> flags) {
-  List<String> joined = <String>[];
-  for (int i = 0; i < args.length; i++) {
-    bool hasValue = i + 1 < args.length && !args[i + 1].startsWith('--');
-    if (flags.contains(args[i]) && hasValue) {
-      joined.add('${args[i]}=${args[++i]}');
-    } else {
-      joined.add(args[i]);
-    }
-  }
-  return joined;
-}
-
 /// Example of how to add a new command:
 ///
 /// ```dart
@@ -740,6 +726,7 @@ class CommandRegistry {
       category: CommandCategory.queue,
       options: _workOptions,
       function: (args) async {
+        args = joinValues(args, const <String>{'--connection'});
         await runQueue('work', args);
       },
     ),
@@ -749,6 +736,7 @@ class CommandRegistry {
       helpInfo: 'queue:failed',
       description: 'List the failed jobs',
       category: CommandCategory.queue,
+      strictOptions: true,
       options: _connection,
       maxArgs: 0,
       function: (args) async {
@@ -761,6 +749,7 @@ class CommandRegistry {
       helpInfo: 'queue:retry <id|all>',
       description: 'Put a failed job (or all of them) back on the queue',
       category: CommandCategory.queue,
+      strictOptions: true,
       options: _connection,
       minArgs: 1,
       maxArgs: 1,
@@ -774,6 +763,7 @@ class CommandRegistry {
       helpInfo: 'queue:forget <id>',
       description: 'Delete one failed job',
       category: CommandCategory.queue,
+      strictOptions: true,
       options: _connection,
       minArgs: 1,
       maxArgs: 1,
@@ -787,6 +777,7 @@ class CommandRegistry {
       helpInfo: 'queue:flush',
       description: 'Delete all failed jobs',
       category: CommandCategory.queue,
+      strictOptions: true,
       options: _connection,
       maxArgs: 0,
       function: (args) async {
@@ -799,6 +790,7 @@ class CommandRegistry {
       helpInfo: 'queue:clear [queue]',
       description: 'Delete the jobs of a queue (default queue: default)',
       category: CommandCategory.queue,
+      strictOptions: true,
       options: _connection,
       maxArgs: 1,
       function: (args) async {
@@ -813,6 +805,7 @@ class CommandRegistry {
           'Tell the running workers to stop after their current job. '
           'Needs a shared cache store',
       category: CommandCategory.queue,
+      strictOptions: true,
       options: <String, String>{
         '--connection=<name>':
             'Accepted, but the workers of all connections stop',
@@ -825,18 +818,17 @@ class CommandRegistry {
 
     CommandDefinition(
       command: 'queue:prune-failed',
-      helpInfo: 'queue:prune-failed [--hours=N]',
+      helpInfo: 'queue:prune-failed [--hours=N] [--connection=<name>]',
       description: 'Delete failed jobs older than N hours (default 24)',
       category: CommandCategory.queue,
+      strictOptions: true,
       options: <String, String>{
         '--hours=<n>': 'Delete failed jobs older than n hours (default: 24)',
         ..._connection,
       },
       function: (args) async {
-        args = _joinValues(args, const <String>{'--hours'});
-        // any other second word stops
-        if (args.where((a) => a.split('=').first != '--connection').length >
-            1) {
+        args = joinValues(args, const <String>{'--hours'});
+        if (args.any((a) => !a.startsWith('--'))) {
           print('Invalid arguments for command "queue:prune-failed".');
           print('Usage: queue:prune-failed [--hours=N] [--connection=<name>]');
           exitCode = 1;
@@ -851,15 +843,17 @@ class CommandRegistry {
       helpInfo: 'queue:prune-batches [flags]',
       description: 'Delete job batches that finished more than N hours ago',
       category: CommandCategory.queue,
+      strictOptions: true,
       options: <String, String>{
         '--hours=<n>':
             'Delete batches that finished more than n hours ago (default: 24)',
         '--unfinished=<n>':
             'Also delete unfinished batches made more than n hours ago',
-        ..._connection,
+        '--connection=<name>':
+            'Accepted, but the batches of all connections are pruned',
       },
       function: (args) async {
-        args = _joinValues(args, const <String>{'--hours', '--unfinished'});
+        args = joinValues(args, const <String>{'--hours', '--unfinished'});
         if (args.any((a) => !a.startsWith('--'))) {
           print('Invalid arguments for command "queue:prune-batches".');
           print(

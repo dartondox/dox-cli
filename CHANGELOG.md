@@ -1,7 +1,8 @@
 ## Unreleased
 
 - Fix: the `queue:*` commands refused `--connection=<name>`, but `queue:work` did not. All `queue:*` commands now accept it.
-- New: `dox queue:prune-batches` deletes old job batches. `dox help` now lists the flags of each `queue:*` command.
+- New: `dox queue:prune-batches` deletes old job batches. `dox help <command>` now lists the flags of each `queue:*` command.
+- Fix: `dox queue:clear --queue=emails` cleared the queue `default`. Now the CLI refuses a flag that a `queue:*` command does not use. `dox queue:prune-failed` also refuses a plain word. All `queue:*` commands accept `--connection <name>` with a space.
 - Fix: under `dox serve`, a second build_runner command (for example `dox build_runner:build`) stopped the build_runner watch, and no `.g.dart` file came until a restart. `dox serve` now starts the watch again. After more than 3 stops in a row, it waits 1 minute before each start. If build_runner stops for another cause, `dox serve` tells you.
 - Changed: when build_runner runs, the `make:*` commands do not tell you to start a second build.
 - Fix: the last message of `dox make:feature` did not show `dox migrate`. It now shows the steps in this order: `dox build_runner:build`, `dox migrate`, `dart test`.
