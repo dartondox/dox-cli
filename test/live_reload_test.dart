@@ -63,6 +63,12 @@ Future<void> main(List<String> args, [Object? message]) async {
   }
   registerExtension('ext.dox.live.start', start);
   registerExtension('ext.dox.live.stop', stop);
+  for (String name in <String>['ext.dox.live.hold', 'ext.dox.live.release']) {
+    registerExtension(name, (String method, Map<String, String> _) async {
+      print(method);
+      return answer(null);
+    });
+  }
 }
 ''';
 
@@ -304,6 +310,53 @@ void main() {
     expect(result.compileError, startsWith('code.dart:1:'));
     expect(lines, <String>['start broken']);
     expect(await left(), <String>['left three']);
+
+    // a newer save came during the compile: nothing starts
+    lines.clear();
+    code.writeAsStringSync("String code() => 'five';");
+    result = await reloadLive(
+      uri,
+      compiler,
+      'main.dart',
+      onStart: (LiveReload _) => false,
+    );
+    expect(result.success, isFalse);
+    expect(result.startError, contains('newer code'));
+    expect(lines, isEmpty);
+
+    // the calls of a hold come in their order, also right after `open`
+    LiveHold hold = LiveHold((String uri) async => vm);
+    hold.hold();
+    hold.open(uri);
+    hold.hold();
+    hold.release();
+    for (int i = 0; i < 100 && lines.length < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(lines, <String>['ext.dox.live.hold', 'ext.dox.live.release']);
+
+    // a connection that fails, and one that is lost, opens again
+    lines.clear();
+    int opened = 0;
+    VmService? last;
+    hold = LiveHold((String uri) async {
+      if (++opened == 1) throw const SocketException('not yet');
+      return last = await vmServiceConnectUri(
+        convertToWebSocketUrl(serviceProtocolUrl: Uri.parse(uri)).toString(),
+      );
+    });
+    hold.open(uri);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    for (int calls = 1; calls <= 2; calls++) {
+      hold.hold();
+      for (int i = 0; i < 100 && lines.length < calls; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(lines, hasLength(calls));
+      await last!.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(opened, 3);
 
     // saved after its build: nothing starts, and no error is shown
     result = await reloadLive(uri, compiler, 'main.dart', isOld: () => true);

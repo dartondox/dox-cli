@@ -163,7 +163,9 @@ Future<void> serverServe({
   bool ownPort = false;
   // the new code that already starts for a long time, next to the old one
   LiveReload? starting;
-  // a newer save ended that start
+  // the generated files that the reload that runs has read
+  Map<String, String>? loading;
+  // a newer save replaces the code of the reload that runs
   bool replaced = false;
   // the server that dox itself stops, for a restart
   Process? stopped;
@@ -182,6 +184,7 @@ Future<void> serverServe({
   }
 
   late void Function() retry;
+  LiveHold hold = LiveHold(_connect);
 
   void restartForPort() {
     ownPort = true;
@@ -206,6 +209,7 @@ Future<void> serverServe({
       onVmService: (String uri) {
         dates.compiled();
         vmService = uri;
+        if (live) hold.open(uri);
       },
       // `--no-reload` has no VM service. ponytail: an app with no logger
       // does not print the line, then each saved file gets a new date
@@ -281,6 +285,8 @@ Future<void> serverServe({
       bool wasBuilt = builds.upToDate;
       dates.compiling();
       replaced = false;
+      // a hot reload of the VM does not make the data of these files again
+      loading = live ? loaded : null;
       ReloadResult result = liveEntry == null
           ? await reloadServer(uri)
           : await reloadLive(
@@ -292,8 +298,13 @@ Future<void> serverServe({
                 dates.compiled();
                 return withBuilder && builds.anyOld(loaded.keys);
               },
-              onSlowStart: (LiveReload reload) {
+              // a newer save ends this start: only the last code goes live
+              onStart: (LiveReload reload) {
+                if (replaced) return false;
                 starting = reload;
+                return true;
+              },
+              onSlowStart: (LiveReload reload) {
                 print(
                   '\x1B[34m[Dox] The new code is still starting, the old '
                   'server keeps running. The next save replaces it.\x1B[0m',
@@ -303,6 +314,7 @@ Future<void> serverServe({
             );
       dates.compiled();
       starting = null;
+      loading = null;
       // Ctrl+C ended the reload
       if (_stopping) return;
       if (replaced && result.startError != null) {
@@ -394,15 +406,31 @@ Future<void> serverServe({
   }
 
   // one reload or restart at a time, so there is never a second server
-  SerialRunner runner = SerialRunner(apply);
-  retry = () {
-    LiveReload? slow = starting;
-    changed.removeWhere((String file) => sameGenerated(file, root, generated));
-    if (slow != null && changed.isNotEmpty) {
-      starting = null;
-      replaced = true;
-      slow.cancel();
+  late SerialRunner runner;
+  runner = SerialRunner(() async {
+    try {
+      await apply();
+    } finally {
+      // nothing more comes for the last save: the code that runs answers
+      if (!building && !runner.isPending && !(timer?.isActive ?? false)) {
+        hold.release();
+      }
     }
+  });
+  // a newer save ends the start that runs: only the last code goes live
+  void endStart() {
+    // also when the code still compiles: it may have read the older files
+    replaced = true;
+    starting?.cancel();
+    starting = null;
+  }
+
+  retry = () {
+    // a file event of a build can come late: the code that starts has it
+    changed.removeWhere(
+      (String file) => sameGenerated(file, root, loading ?? generated),
+    );
+    if (changed.isNotEmpty) endStart();
     runner.run();
   };
 
@@ -433,6 +461,16 @@ Future<void> serverServe({
       return;
     }
     if (!dates.renew(File(event.path))) return;
+    if (live &&
+        !ownPort &&
+        !isGeneratedFile(path.relative(event.path, from: root)) &&
+        !needsRestart(path.relative(event.path, from: root)) &&
+        !packagesChanged()) {
+      hold.hold();
+      // not only after the debounce: the requests that wait must not get
+      // the code of the save before
+      endStart();
+    }
     print("\x1B[34m[Dox] File changed: ${path.basename(event.path)}\x1B[0m");
     String file = path.relative(event.path, from: root);
     changed.add(file);
@@ -523,6 +561,9 @@ class SerialRunner {
   final Future<void> Function() job;
   bool _running = false;
   bool _again = false;
+
+  /// True when the job runs once more after this one.
+  bool get isPending => _again;
 
   Future<void> run() async {
     if (_running) {
@@ -742,13 +783,15 @@ Future<ReloadResult> reloadServer(String uri) async {
 /// the VM service [uri], see [LiveReload]. Without [start] it is only a
 /// check that the code compiles. [isOld] runs after the compiler has read
 /// the files: true when they are newer than their generated files.
-/// [onSlowStart] runs when the new code compiles, but needs long to serve.
+/// [onStart] runs just before the new code starts: false when a newer save
+/// replaces it. [onSlowStart] runs when it needs long to serve.
 Future<ReloadResult> reloadLive(
   String uri,
   LiveCompiler compiler,
   String entry, {
   bool start = true,
   bool Function()? isOld,
+  bool Function(LiveReload reload)? onStart,
   void Function(LiveReload reload)? onSlowStart,
 }) async {
   File kernel = File('${compiler.infoFile}.dill');
@@ -765,6 +808,9 @@ Future<ReloadResult> reloadLive(
     if (!start) return const ReloadResult(true);
     LiveReload? reload = await LiveReload.find(await connecting);
     if (reload == null) return const ReloadResult(false);
+    if (onStart?.call(reload) == false) {
+      return const ReloadResult(false, null, 'newer code replaced it');
+    }
     slow = Timer(_slowStart, () => onSlowStart?.call(reload));
     String? error = await reload.start(kernel);
     if (error != null) return ReloadResult(false, null, error);

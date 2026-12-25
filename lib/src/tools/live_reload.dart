@@ -203,6 +203,60 @@ Future<void> main(List<String> args, [Object? message]) {
   }
 }
 
+/// Tells the server to let new requests wait until a change is live. It keeps
+/// one connection open, so a request that comes just after a save waits too.
+class LiveHold {
+  LiveHold(this._connect);
+
+  final Future<VmService> Function(String uri) _connect;
+  String? _uri;
+  Future<LiveReload>? _live;
+
+  void open(String uri) {
+    _uri = uri;
+    _live = null;
+    _connected(uri).ignore();
+  }
+
+  /// The connection to the server. A lost one opens again on the next save.
+  Future<LiveReload> _connected(String uri) {
+    Future<LiveReload>? open = _live;
+    if (open != null) return open;
+    Future<LiveReload> found = _live = _find(uri);
+    void lost(Object? _) {
+      if (identical(_live, found)) _live = null;
+    }
+
+    found.then((LiveReload live) => live.vm.onDone.then(lost), onError: lost);
+    return found;
+  }
+
+  Future<LiveReload> _find(String uri) async {
+    VmService vm = await _connect(uri);
+    LiveReload? live = await LiveReload.find(vm);
+    if (live != null) return live;
+    await vm.dispose();
+    throw StateError('no LiveServer');
+  }
+
+  void hold() => unawaited(_call('hold'));
+  void release() => unawaited(_call('release'));
+
+  Future<void> _call(String command) async {
+    String? uri = _uri;
+    if (uri == null) return;
+    try {
+      LiveReload live = await _connected(uri);
+      await live.vm.callServiceExtension(
+        'ext.dox.live.$command',
+        isolateId: live.supervisor,
+      );
+    } on Object {
+      // an older dox_core, or the server is gone
+    }
+  }
+}
+
 /// The resident compiler that `dox serve` starts the server with. It keeps
 /// the compiled app in memory, so it only compiles the changed files.
 class LiveCompiler {
