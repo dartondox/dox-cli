@@ -118,5 +118,12 @@ Future<void> helpCommand(String commandName) async {
     print('\x1B[1mArguments:\x1B[0m $argsInfo');
   }
 
+  if (command.options.isNotEmpty) {
+    print('\x1B[1mOptions:\x1B[0m');
+    for (MapEntry<String, String> option in command.options.entries) {
+      print('  ${option.key.padRight(27)} ${option.value}');
+    }
+  }
+
   print('');
 }

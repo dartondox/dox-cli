@@ -26,6 +26,11 @@ class CommandDefinition {
   final CommandFunction function;
   final List<String> aliases;
 
+  /// the flags of the command, like `--connection=<name>`, each with a
+  /// short text. `dox help <command>` prints them, and they do not count
+  /// for [minArgs] and [maxArgs].
+  final Map<String, String> options;
+
   const CommandDefinition({
     required this.command,
     required this.helpInfo,
@@ -35,15 +40,23 @@ class CommandDefinition {
     this.minArgs = 0,
     this.maxArgs = -1, // -1 means unlimited
     this.aliases = const [],
+    this.options = const {},
   });
 
   bool matches(String inputCommand) {
     return command == inputCommand || aliases.contains(inputCommand);
   }
 
+  /// true when [arg] is one of [options], with or without a value
+  bool isOption(String arg) {
+    String name = arg.split('=').first;
+    return options.keys.any((String key) => key.split('=').first == name);
+  }
+
   bool validateArgs(List<String> args) {
-    if (args.length < minArgs) return false;
-    if (maxArgs != -1 && args.length > maxArgs) return false;
+    int count = args.where((String a) => !isOption(a)).length;
+    if (count < minArgs) return false;
+    if (maxArgs != -1 && count > maxArgs) return false;
     return true;
   }
 }

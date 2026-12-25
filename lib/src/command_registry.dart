@@ -32,6 +32,46 @@ import 'package:dox_migration/dox_migration.dart';
 
 import 'types.dart';
 
+/// every `bin/queue.dart` command takes this flag
+const Map<String, String> _connection = <String, String>{
+  '--connection=<name>': 'Use this queue connection (default: the main one)',
+};
+
+/// the flags of `bin/queue.dart work`
+const Map<String, String> _workOptions = <String, String>{
+  '--queue=<a,b>': 'Queues to work, the first one first (default: default)',
+  '--concurrency=<n>': 'Jobs at once in this process (default: 1)',
+  '--once': 'Run one job, then stop',
+  '--tries=<n>': 'Tries of a job that does not set tries (default: 1)',
+  '--timeout=<seconds>': 'Max run time of a job with no timeout (default: 60)',
+  '--sleep=<seconds>': 'Wait when the queues are empty (default: 3)',
+  '--stop-when-empty': 'Stop when the queues are empty',
+  '--timeout-grace=<seconds>':
+      'After a timeout, wait this long for the old run to end (default: off)',
+  '--backoff=<seconds,...>':
+      'Wait before each retry of a job with no backoff (default: none)',
+  '--max-jobs=<n>': 'Stop after this many jobs',
+  '--max-time=<seconds>': 'Stop after this time',
+  '--memory=<mb>': 'Stop when the process uses more memory than this',
+  '--max-sleep=<seconds>':
+      'While the queues are empty, double the sleep up to this (default: off)',
+  ..._connection,
+};
+
+/// `--hours 48`, with a space, is sent as `--hours=48`
+List<String> _joinValues(List<String> args, Set<String> flags) {
+  List<String> joined = <String>[];
+  for (int i = 0; i < args.length; i++) {
+    bool hasValue = i + 1 < args.length && !args[i + 1].startsWith('--');
+    if (flags.contains(args[i]) && hasValue) {
+      joined.add('${args[i]}=${args[++i]}');
+    } else {
+      joined.add(args[i]);
+    }
+  }
+  return joined;
+}
+
 /// Example of how to add a new command:
 ///
 /// ```dart
@@ -696,10 +736,9 @@ class CommandRegistry {
       command: 'queue:work',
       helpInfo: 'queue:work [flags]',
       description:
-          'Run the queue worker. Flags: --queue, --concurrency, --once, '
-          '--tries, --timeout, --sleep, --stop-when-empty, --backoff, '
-          '--max-jobs, --max-time, --memory',
+          'Run the queue worker. `dox help queue:work` lists the flags',
       category: CommandCategory.queue,
+      options: _workOptions,
       function: (args) async {
         await runQueue('work', args);
       },
@@ -710,6 +749,7 @@ class CommandRegistry {
       helpInfo: 'queue:failed',
       description: 'List the failed jobs',
       category: CommandCategory.queue,
+      options: _connection,
       maxArgs: 0,
       function: (args) async {
         await runQueue('failed', args);
@@ -721,6 +761,7 @@ class CommandRegistry {
       helpInfo: 'queue:retry <id|all>',
       description: 'Put a failed job (or all of them) back on the queue',
       category: CommandCategory.queue,
+      options: _connection,
       minArgs: 1,
       maxArgs: 1,
       function: (args) async {
@@ -733,6 +774,7 @@ class CommandRegistry {
       helpInfo: 'queue:forget <id>',
       description: 'Delete one failed job',
       category: CommandCategory.queue,
+      options: _connection,
       minArgs: 1,
       maxArgs: 1,
       function: (args) async {
@@ -745,6 +787,7 @@ class CommandRegistry {
       helpInfo: 'queue:flush',
       description: 'Delete all failed jobs',
       category: CommandCategory.queue,
+      options: _connection,
       maxArgs: 0,
       function: (args) async {
         await runQueue('flush', args);
@@ -756,6 +799,7 @@ class CommandRegistry {
       helpInfo: 'queue:clear [queue]',
       description: 'Delete the jobs of a queue (default queue: default)',
       category: CommandCategory.queue,
+      options: _connection,
       maxArgs: 1,
       function: (args) async {
         await runQueue('clear', args);
@@ -769,6 +813,10 @@ class CommandRegistry {
           'Tell the running workers to stop after their current job. '
           'Needs a shared cache store',
       category: CommandCategory.queue,
+      options: <String, String>{
+        '--connection=<name>':
+            'Accepted, but the workers of all connections stop',
+      },
       maxArgs: 0,
       function: (args) async {
         await runQueue('restart', args);
@@ -780,20 +828,48 @@ class CommandRegistry {
       helpInfo: 'queue:prune-failed [--hours=N]',
       description: 'Delete failed jobs older than N hours (default 24)',
       category: CommandCategory.queue,
-      maxArgs: 2,
+      options: <String, String>{
+        '--hours=<n>': 'Delete failed jobs older than n hours (default: 24)',
+        ..._connection,
+      },
       function: (args) async {
-        // `--hours 48`, with a space, is sent as `--hours=48`
-        if (args.length == 2 && args.first == '--hours') {
-          args = <String>['--hours=${args[1]}'];
-        }
-        // maxArgs is 2 only for `--hours 48`; any other second word stops
-        if (args.length > 1) {
+        args = _joinValues(args, const <String>{'--hours'});
+        // any other second word stops
+        if (args.where((a) => a.split('=').first != '--connection').length >
+            1) {
           print('Invalid arguments for command "queue:prune-failed".');
-          print('Usage: queue:prune-failed [--hours=N]');
+          print('Usage: queue:prune-failed [--hours=N] [--connection=<name>]');
           exitCode = 1;
           return;
         }
         await runQueue('prune-failed', args);
+      },
+    ),
+
+    CommandDefinition(
+      command: 'queue:prune-batches',
+      helpInfo: 'queue:prune-batches [flags]',
+      description: 'Delete job batches that finished more than N hours ago',
+      category: CommandCategory.queue,
+      options: <String, String>{
+        '--hours=<n>':
+            'Delete batches that finished more than n hours ago (default: 24)',
+        '--unfinished=<n>':
+            'Also delete unfinished batches made more than n hours ago',
+        ..._connection,
+      },
+      function: (args) async {
+        args = _joinValues(args, const <String>{'--hours', '--unfinished'});
+        if (args.any((a) => !a.startsWith('--'))) {
+          print('Invalid arguments for command "queue:prune-batches".');
+          print(
+            'Usage: queue:prune-batches [--hours=N] [--unfinished=N] '
+            '[--connection=<name>]',
+          );
+          exitCode = 1;
+          return;
+        }
+        await runQueue('prune-batches', args);
       },
     ),
 

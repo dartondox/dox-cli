@@ -40,7 +40,7 @@ dox s                        # dev server, hot reloads or restarts when a file c
 | `dox make:model <name> [-m] [-c] [-r] [-f] [-s] [-a] [--api]` | create a model. `-m` migration, `-c` controller, `-r` resource controller, `--api` API resource controller, `-f` factory, `-s` seeder, `-a` all of them (`-m -f -s -r`). Join flags like `-mcr` |
 | `dox make:dto <name>` | create a DTO (typed, checked input) |
 | `dox make:job <name>` | create a queue job |
-| `dox queue:work` | run the queue worker (also `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:clear`, `queue:restart`, `queue:prune-failed`) |
+| `dox queue:work` | run the queue worker (also `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:clear`, `queue:restart`, `queue:prune-failed`, `queue:prune-batches`). `dox help <command>` lists the flags |
 | `dox schedule:work` | run the scheduler (also `schedule:run`, `schedule:list`, `schedule:test`, `schedule:clear-cache`) |
 | `dox make:migration <name> [--sql]` | create a Dart or SQL migration |
 | `dox migration:run` (or `dox migrate`) | run new migrations |

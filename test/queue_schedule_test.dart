@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dox/src/command_registry.dart';
 import 'package:dox/src/tools/create_job.dart';
+import 'package:dox/src/types.dart';
 import 'package:test/test.dart';
 
 /// Commands write relative to the current directory,
@@ -127,6 +128,126 @@ void main(List<String> args) {
       expect(out, contains('Usage: queue:prune-failed [--hours=N]'));
       expect(File('args.txt').existsSync(), isFalse);
       expect(exitCode, 1);
+    });
+
+    test('every queue command passes --connection through', () async {
+      fakeScript('bin/queue.dart');
+      const Map<String, List<String>> cases = <String, List<String>>{
+        'queue:work': <String>['--connection=db'],
+        'queue:failed': <String>['--connection=db'],
+        'queue:retry': <String>['7', '--connection=db'],
+        'queue:forget': <String>['--connection=db', '7'],
+        'queue:flush': <String>['--connection=db'],
+        'queue:clear': <String>['emails', '--connection=db'],
+        'queue:restart': <String>['--connection=db'],
+        'queue:prune-failed': <String>['--hours=48', '--connection=db'],
+        'queue:prune-batches': <String>[
+          '--hours=48',
+          '--unfinished=168',
+          '--connection=db',
+        ],
+      };
+      for (MapEntry<String, List<String>> c in cases.entries) {
+        CommandDefinition command = CommandRegistry.findCommand(c.key)!;
+        expect(command.validateArgs(c.value), isTrue, reason: c.key);
+        await run(c.key, c.value);
+        String sub = c.key.split(':').last;
+        expect(
+          File('args.txt').readAsStringSync(),
+          [sub, ...c.value].join('|'),
+        );
+      }
+    });
+
+    test('a flag of another command is not accepted', () {
+      for (String name in <String>['queue:failed', 'queue:flush']) {
+        expect(
+          CommandRegistry.findCommand(name)!
+              .validateArgs(<String>['--hours=1']),
+          isFalse,
+          reason: name,
+        );
+      }
+    });
+
+    test('queue:prune-failed --hours 48 with --connection', () async {
+      fakeScript('bin/queue.dart');
+      await run('queue:prune-failed', <String>[
+        '--connection=db',
+        '--hours',
+        '48',
+      ]);
+      expect(
+        File('args.txt').readAsStringSync(),
+        'prune-failed|--connection=db|--hours=48',
+      );
+    });
+
+    test('queue:prune-batches runs with no flag', () async {
+      fakeScript('bin/queue.dart');
+      await run('queue:prune-batches', <String>[]);
+      expect(File('args.txt').readAsStringSync(), 'prune-batches');
+      expect(exitCode, 3);
+    });
+
+    test('queue:prune-batches joins values given with a space', () async {
+      fakeScript('bin/queue.dart');
+      await run('queue:prune-batches', <String>[
+        '--hours',
+        '48',
+        '--unfinished',
+        '168',
+      ]);
+      expect(
+        File('args.txt').readAsStringSync(),
+        'prune-batches|--hours=48|--unfinished=168',
+      );
+    });
+
+    test('queue:prune-batches stops on an extra word', () async {
+      fakeScript('bin/queue.dart');
+      String out = await run('queue:prune-batches', <String>['x']);
+      expect(out, contains('Usage: queue:prune-batches'));
+      expect(File('args.txt').existsSync(), isFalse);
+      expect(exitCode, 1);
+    });
+
+    test('help lists every flag of each queue command', () async {
+      const List<String> work = <String>[
+        'queue',
+        'concurrency',
+        'once',
+        'tries',
+        'timeout',
+        'sleep',
+        'stop-when-empty',
+        'timeout-grace',
+        'backoff',
+        'max-jobs',
+        'max-time',
+        'memory',
+        'max-sleep',
+        'connection',
+      ];
+      const Map<String, List<String>> cases = <String, List<String>>{
+        'queue:work': work,
+        'queue:failed': <String>['connection'],
+        'queue:retry': <String>['connection'],
+        'queue:forget': <String>['connection'],
+        'queue:flush': <String>['connection'],
+        'queue:clear': <String>['connection'],
+        'queue:restart': <String>['connection'],
+        'queue:prune-failed': <String>['hours', 'connection'],
+        'queue:prune-batches': <String>['hours', 'unfinished', 'connection'],
+      };
+      for (MapEntry<String, List<String>> c in cases.entries) {
+        String out = await run('help', <String>[c.key]);
+        List<String> listed = RegExp(
+          r'^  --([a-z-]+)',
+          multiLine: true,
+        ).allMatches(out).map((RegExpMatch m) => m.group(1)!).toList();
+        expect(listed, c.value, reason: c.key);
+      }
     });
 
     test('argument counts', () {
