@@ -78,6 +78,13 @@ class CommandDefinition {
     if (strictOptions) {
       args = joinValues(args, const <String>{'--connection'});
       for (String arg in args) {
+        // `dox queue:clear "$QUEUE"` with an empty variable: the queue
+        // program reads an empty word as the queue `default`
+        if (arg.trim().isEmpty) {
+          print('An empty argument for $typed. Give a value.');
+          exitCode = 1;
+          return;
+        }
         if (arg.startsWith('--') && !isOption(arg)) {
           print(
             'Unknown option ${arg.split('=').first} for $typed. '

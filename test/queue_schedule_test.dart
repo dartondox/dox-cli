@@ -212,6 +212,17 @@ void main(List<String> args) {
       }
     });
 
+    test('an empty argument is refused', () async {
+      fakeScript('bin/queue.dart');
+      for (String command in <String>['queue:clear', 'queue:retry']) {
+        exitCode = 0;
+        String out = await dox(command, <String>['']);
+        expect(out, contains('An empty argument for $command.'));
+        expect(exitCode, 1, reason: command);
+        expect(File('args.txt').existsSync(), isFalse, reason: command);
+      }
+    });
+
     test('queue:prune-failed refuses a plain word', () async {
       fakeScript('bin/queue.dart');
       for (List<String> args in const <List<String>>[
