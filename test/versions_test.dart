@@ -17,6 +17,14 @@ void main() {
     expect(newestOfMajor(all, '5.0.0'), isNull);
   });
 
+  test('a stable CLI never picks a pre-release', () {
+    List<String> all = <String>['3.2.4', '3.2.5', '3.3.0-alpha.1'];
+    expect(newestOfMajor(all, '3.2.4'), '3.2.5');
+    expect(newestOfMajor(all, '3.3.0-alpha.1'), '3.3.0-alpha.1');
+    expect(newestOfMajor(<String>[...all, '3.3.0'], '3.2.5'), '3.3.0');
+    expect(newestOfMajor(<String>['3.3.0-alpha.1'], '3.2.5'), isNull);
+  });
+
   test('rc ranks above beta and alpha, whatever the number', () {
     List<String> all = <String>[
       '3.0.0-alpha.17',
@@ -26,7 +34,7 @@ void main() {
     ];
     expect(newestOfMajor(all, '3.0.0-rc.1'), '3.0.0-rc.1');
     expect(
-      newestOfMajor(<String>[...all, '3.0.0-rc.2'], '3.0.0'),
+      newestOfMajor(<String>[...all, '3.0.0-rc.2'], '3.0.0-rc.1'),
       '3.0.0-rc.2',
     );
     expect(newestOfMajor(<String>[...all, '3.0.0'], '3.0.0-rc.1'), '3.0.0');

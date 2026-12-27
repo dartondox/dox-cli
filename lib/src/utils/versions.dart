@@ -1,5 +1,5 @@
 /// The newest of [versions] with the same major version as [current].
-/// Pre-releases count. Null when there is none.
+/// Pre-releases count only when [current] is one. Null when there is none.
 /// ```
 /// newestOfMajor(['2.0.1', '3.0.0-alpha.4'], '3.0.0-alpha.2'); // 3.0.0-alpha.4
 /// ```
@@ -7,7 +7,9 @@ String? newestOfMajor(Iterable<String> versions, String current) {
   String major = current.split('.').first;
   List<String> same = <String>[
     for (String v in versions)
-      if (v.startsWith('$major.')) v,
+      if (v.startsWith('$major.') &&
+          (current.contains('-') || !v.contains('-')))
+        v,
   ];
   if (same.isEmpty) return null;
   same.sort(compareVersions);
