@@ -1,5 +1,7 @@
-## Unreleased
+## 3.3.0-alpha.1
 
+- This is a prerelease for Dox 3.3.
+- Fix: `dox update` and `dox create` of a stable CLI could pick a prerelease. Now only a prerelease CLI picks one.
 - Fix: the `queue:*` commands refused `--connection=<name>`, but `queue:work` did not. All `queue:*` commands now accept it.
 - New: `dox queue:prune-batches` deletes old job batches. `dox help <command>` now lists the flags of each `queue:*` command.
 - Fix: `dox queue:clear --queue=emails` cleared the queue `default`. Now the CLI refuses a flag that a `queue:*` command does not use, except for `queue:work`. It also refuses an empty argument. `dox queue:prune-failed` also refuses a plain word. All `queue:*` commands accept `--connection <name>` with a space.
