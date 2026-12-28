@@ -1,20 +1,17 @@
-## 3.3.0-alpha.1
+## 3.3.0
 
-- This is a prerelease for Dox 3.3.
 - Fix: `dox update` and `dox create` of a stable CLI could pick a prerelease. Now only a prerelease CLI picks one.
 - Fix: the `queue:*` commands refused `--connection=<name>`, but `queue:work` did not. All `queue:*` commands now accept it.
 - New: `dox queue:prune-batches` deletes old job batches. `dox help <command>` now lists the flags of each `queue:*` command.
 - Fix: `dox queue:clear --queue=emails` cleared the queue `default`. Now the CLI refuses a flag that a `queue:*` command does not use, except for `queue:work`. It also refuses an empty argument. `dox queue:prune-failed` also refuses a plain word. All `queue:*` commands accept `--connection <name>` with a space.
 - Fix: under `dox serve`, a second build_runner command (for example `dox build_runner:build`) stopped the build_runner watch, and no `.g.dart` file came until a restart. `dox serve` now starts the watch again. After more than 3 stops in a row, it waits 1 minute before each start. If build_runner stops for another cause, `dox serve` tells you.
 - Changed: when build_runner runs, the `make:*` commands do not tell you to start a second build.
-- Fix: the last message of `dox make:feature` did not show `dox migrate`. It now shows the steps in this order: `dox build_runner:build`, `dox migrate`, `dart test`.
-- Fix: `dox route:list` and `dox describe` did not show the folders of `Route.staticFiles`. They now show each folder with the method `STATIC`. This needs dox_core 3.3.0 or later.
-- Fix: `dox describe` did not show the path parameters of a route. Each route with parameters now has a `params` list, with the name and, if it is known, the schema.
+- Fix: `dox route:list` did not show the folders of `Route.staticFiles`. It now shows each folder with the method `STATIC`. This needs dox_core 3.3.0 or later.
 - Fix: on Linux, the queue worker and the scheduler of a `dox build` bundle did not start (`work is not an AOT snapshot`). `dox build` now copies the libraries of each program into `build/bundle/lib`.
 - Fix: a package command can now start the `dox` CLI again when `dox` is not on PATH. `dox audit` uses this.
 - New: `dox project:upgrade` moves your app to Dox 3.3 or later. It raises the versions of the Dox packages, makes the necessary code changes, runs build_runner and `dart analyze`, and tells you what to check by hand. If your app can not get dox_core 3.3.0, the command puts `pubspec.yaml` and `pubspec.lock` back. `--dry-run` shows the plan and changes nothing.
 - New: `dox make:feature specs/orders.yaml` writes a full feature from a short spec file: models, migrations, DTOs with validation, controllers, routes and tests. The same spec always gives the same code. `--dry-run` lists the files and writes nothing. The command never changes a file that you have. The README has the format of the spec.
-- New: `dox describe` prints your app as JSON, for an AI agent. The JSON has the routes with the shape of each request and answer, the models with their relations, the Dox packages and the migrations. To get one part, give its name, for example `dox describe models`. To get one model, use `--model=Post`. The models need dox_builder 3.3.0 or later.
+- New: `dox describe` prints your app as JSON, for an AI agent. The JSON has the routes with their parameters and the shape of each request and answer, the models with their relations, the Dox packages and the migrations. To get one part, give its name, for example `dox describe models`. To get one model, use `--model=Post`. The models need dox_builder 3.3.0 or later.
 - New: `dox client:generate <file>` writes a typed API client for the routes of your app. A `.dart` file is for Flutter and Dart. A `.ts` file is for TypeScript. The command does not replace a file that Dox did not make. This needs dox_core 3.3.0 or later.
 - Changed: `dox openapi:generate` does not need `bin/openapi.dart`. If your app has this file, the command runs it.
 - New: `dox serve` shows a saved change with no restart of the server. The new code starts next to the old code, on the same port. Then the old code completes its open requests and stops. It closes a request or a stream that is open for more than 3 seconds. If the new code does not compile or does not start, the old code continues to run. This needs dox_core 3.3.0 or later. With an older dox_core, `dox serve` operates as before.

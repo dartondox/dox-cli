@@ -1,1 +1,1 @@
-const version = '3.3.0-alpha.1';
+const version = '3.3.0';
