@@ -40,25 +40,19 @@ class ShapeCompare {
   /// places give one line, not two.
   final Set<(Object?, Object?)> _objects = <(Object?, Object?)>{};
 
-  /// The limits of a value. True: a higher number accepts less.
-  static const Map<String, bool> _limits = <String, bool>{
-    'minimum': true,
-    'exclusiveMinimum': true,
-    'minLength': true,
-    'minItems': true,
-    'maximum': false,
-    'exclusiveMaximum': false,
-    'maxLength': false,
-    'maxItems': false,
-  };
+  /// The limits of a value: the key, the key of the same limit without the
+  /// number itself, and 1 when a higher number accepts less, else -1.
+  static const List<(String, String?, int)> _limits = <(String, String?, int)>[
+    ('minimum', 'exclusiveMinimum', 1),
+    ('maximum', 'exclusiveMaximum', -1),
+    ('minLength', null, 1),
+    ('maxLength', null, -1),
+    ('minItems', null, 1),
+    ('maxItems', null, -1),
+  ];
 
-  /// The same limit with another word: `> 0` is `>= 1` for an integer.
-  static const Map<String, String> _twins = <String, String>{
-    'minimum': 'exclusiveMinimum',
-    'exclusiveMinimum': 'minimum',
-    'maximum': 'exclusiveMaximum',
-    'exclusiveMaximum': 'maximum',
-  };
+  /// How many [_try] calls are open.
+  int _tries = 0;
 
   void addTo(Set<String> breaks, Set<String> notes) {
     breaks.addAll(_breaks);
@@ -76,8 +70,10 @@ class ShapeCompare {
       return;
     }
     if (after == null) {
-      // a request with no shape takes each value
-      if (answer) _note(at, 'the app does not tell the shape now');
+      // a request value with no shape takes each value, but fields can be gone
+      if (answer || before.any(_Shape.hasFields)) {
+        _note(at, 'the app does not tell the shape now');
+      }
       return;
     }
     List<_Shape> sent = answer ? after : before;
@@ -96,7 +92,7 @@ class ShapeCompare {
         return;
       }
       if (found.length > 1) {
-        _note(at, 'there is more than one possible shape');
+        _try(item, found, at, oneOfMany: sent.length > 1);
         continue;
       }
       _inside(
@@ -106,6 +102,53 @@ class ShapeCompare {
         oneOfMany: sent.length > 1,
       );
     }
+  }
+
+  /// Compares [sent] with each shape of [found]. It is a break only when
+  /// none of them fits. Then the lines are for the one with the most
+  /// fields of [sent].
+  void _try(
+    _Shape sent,
+    List<_Shape> found,
+    String at, {
+    required bool oneOfMany,
+  }) {
+    // ponytail: each level compares all pairs, so a union in a union in a
+    // union is only a note
+    if (_tries > 2) return _note(at, 'there are too many possible shapes');
+    ShapeCompare? best;
+    ShapeCompare? unclear;
+    int most = -1;
+    for (_Shape item in found) {
+      ShapeCompare trial = ShapeCompare(
+        route,
+        oldSchemas,
+        newSchemas,
+        answer: answer,
+        text: text,
+      );
+      trial._tries = _tries + 1;
+      trial._seen.addAll(_seen);
+      trial._objects.addAll(_objects);
+      trial._inside(
+        answer ? item : sent,
+        answer ? sent : item,
+        at,
+        oneOfMany: oneOfMany,
+      );
+      if (trial._breaks.isEmpty) {
+        if (trial._notes.isEmpty) return;
+        unclear ??= trial;
+      }
+      int shared = sent.fields.keys.where(item.fields.containsKey).length;
+      if (shared > most) {
+        most = shared;
+        best = trial;
+      }
+    }
+    ShapeCompare result = unclear ?? best!;
+    _breaks.addAll(result._breaks);
+    _notes.addAll(result._notes);
   }
 
   /// Removes null from [shapes]. True when it was there.
@@ -238,6 +281,9 @@ class ShapeCompare {
 
   void _requestFields(_Shape old, _Shape now, String at) {
     if (old.fields.isEmpty) return _unknownRequest(<_Shape>[now], at);
+    if (!now.schema.containsKey('properties')) {
+      return _note(at, 'the app does not tell the fields now');
+    }
     for (MapEntry<String, dynamic> field in now.fields.entries) {
       String place = '$at.${field.key}';
       bool required =
@@ -249,10 +295,13 @@ class ShapeCompare {
       if (required) _break(place, 'is required now');
       compare(old.fields[field.key], field.value, place, checkNull: !required);
     }
-    if (now.schema['additionalProperties'] != false) return;
     for (String key in old.fields.keys) {
-      if (!now.fields.containsKey(key)) {
-        _break('$at.$key', 'is not accepted now');
+      if (now.fields.containsKey(key)) continue;
+      // the app drops the value, or refuses the request
+      if (now.isOpen) {
+        _note('$at.$key', 'the app does not tell if it still reads the field');
+      } else {
+        _break('$at.$key', 'was removed');
       }
     }
   }
@@ -282,31 +331,42 @@ class ShapeCompare {
       }
     }
     if (after != null || before != null) return;
-    for (MapEntry<String, bool> limit in _limits.entries) {
-      String key = limit.key;
-      Object? from = old.schema[key];
-      Object? to = now.schema[key];
-      if (to is! num || (from == null && old.schema[_twins[key]] != null)) {
-        continue;
-      }
-      // a required text is never empty, with or without this limit
-      if (from == null && key == 'minLength' && to <= 1) continue;
-      if (from is! num) {
-        _break(at, 'has a new limit: $key $to');
-      } else if (limit.value ? to > from : to < from) {
-        _break(at, 'has a new limit: $key $to, before $from');
-      }
+    for ((String, String?, int) limit in _limits) {
+      _limit(old, now, at, limit);
     }
-    for (String key in const <String>['format', 'pattern']) {
+    for (String key in const <String>[
+      'format',
+      'pattern',
+      'uniqueItems',
+      'not',
+      'contentMediaType',
+    ]) {
       Object? from = old.schema[key];
       Object? to = now.schema[key];
-      // a date and a file are kinds of their own
-      if (to == null || from == to || now.kind != 'string') continue;
+      // the format of a date and of a file is the kind
+      if (key == 'format' && now.kind != 'string') continue;
+      if (to == null || '$from' == '$to') continue;
       if (from != null) {
         _note(at, 'the $key changed from $from to $to');
-      } else if (old.kind == 'string') {
+      } else if (old.kind == now.kind) {
         _break(at, 'has a new rule: $key $to');
       }
+    }
+  }
+
+  void _limit(_Shape old, _Shape now, String at, (String, String?, int) limit) {
+    // `> 0` is `>= 1` for an integer
+    bool whole = old.kind == 'integer';
+    (num, bool, String)? from = old.limit(limit, whole: whole);
+    (num, bool, String)? to = now.limit(limit, whole: whole);
+    if (to == null) return;
+    if (from == null) {
+      // a required text is never empty, with or without this limit
+      if (limit.$1 == 'minLength' && to.$1 <= 1) return;
+      return _break(at, 'has a new limit: ${to.$3}');
+    }
+    if (_Shape.isTighter(to, from, limit.$3)) {
+      _break(at, 'has a new limit: ${to.$3}, before ${from.$3}');
     }
   }
 
@@ -343,6 +403,44 @@ class _Shape {
 
   static bool isNull(_Shape shape) {
     return shape.kind == 'null';
+  }
+
+  static bool hasFields(_Shape shape) {
+    return shape.fields.isNotEmpty;
+  }
+
+  /// The number of [key], true when the number itself is refused, and the
+  /// text for the output. Null when there is no such limit. With [whole],
+  /// the values are integers, so the number is the first one that passes.
+  (num, bool, String)? limit(
+    (String, String?, int) key, {
+    required bool whole,
+  }) {
+    (num, bool, String)? result;
+    for (String? name in <String?>[key.$1, key.$2]) {
+      Object? value = name == null ? null : schema[name];
+      if (value is! num) continue;
+      bool open = name == key.$2;
+      num first = value;
+      if (whole) {
+        first = key.$3 > 0 ? value.ceil() : value.floor();
+        if (open && first == value) first += key.$3;
+        open = false;
+      }
+      (num, bool, String) found = (first, open, '$name $value');
+      if (result == null || isTighter(found, result, key.$3)) result = found;
+    }
+    return result;
+  }
+
+  /// True when the limit [a] accepts less than [b].
+  static bool isTighter(
+    (num, bool, String) a,
+    (num, bool, String) b,
+    int direction,
+  ) {
+    if (a.$1 == b.$1) return a.$2 && !b.$2;
+    return direction > 0 ? a.$1 > b.$1 : a.$1 < b.$1;
   }
 
   static const Set<String> _single = <String>{

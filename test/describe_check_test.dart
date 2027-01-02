@@ -343,10 +343,55 @@ void main() {
       expect(answers(text, any(<Json>[text, integer])).breaks, <String>[
         'GET /a: answer changed from string to string or integer',
       ]);
-      Json other = object(<String, dynamic>{'id': integer});
-      ContractCompare result = answers(any(<Json>[user, error]), other);
+    });
+
+    test('a rename in one of more shapes', () {
+      Json any(List<Json> options) => <String, dynamic>{'anyOf': options};
+      Json error = object(<String, dynamic>{'error': text});
+      Json now = object(<String, dynamic>{'id': integer, 'title': text});
+      ContractCompare result = answers(
+        any(<Json>[error, user]),
+        any(<Json>[error, now]),
+      );
+      expect(result.breaks, <String>['GET /a: answer.name can be missing now']);
+      expect(result.notes, isEmpty);
+      // it still fits one of the old shapes
+      Json more = object(<String, dynamic>{
+        'id': integer,
+        'name': text,
+        'x': text,
+      });
+      expectSafe(answers(any(<Json>[error, user]), any(<Json>[error, more])));
+      // it can fit, so it is not clear
+      Json open = object(
+        <String, dynamic>{'id': integer},
+        more: <String, dynamic>{'additionalProperties': true},
+      );
+      result = answers(any(<Json>[error, user]), any(<Json>[error, open]));
       expect(result.breaks, isEmpty);
-      expect(result.notes, hasLength(1));
+      expect(result.notes, isNotEmpty);
+    });
+
+    test('shapes in shapes that hold themselves end', () {
+      Json node(String field) => <String, dynamic>{
+        'Node': <String, dynamic>{
+          'anyOf': <Json>[
+            for (String key in <String>['a', 'b', 'c'])
+              object(<String, dynamic>{
+                key: ref('Node'),
+                '$key-list': list(ref('Node')),
+                field: text,
+              }),
+          ],
+        },
+      };
+      ContractCompare result = answers(
+        ref('Node'),
+        ref('Node'),
+        old: node('x'),
+        now: node('y'),
+      );
+      expect(result.breaks, isNotEmpty);
     });
   });
 
@@ -380,16 +425,43 @@ void main() {
       expectSafe(requests(textOrNull, text, place: 'query'));
     });
 
-    test('a removed field is a break only when the app refuses it', () {
-      Json two = object(<String, dynamic>{'title': text, 'age': integer});
-      expectSafe(requests(two, one));
+    test('a removed field is a break, also when the app only drops it', () {
+      Json two = object(<String, dynamic>{
+        'title': text,
+        'age': integer,
+      }, required: <String>[]);
+      Json renamed = object(<String, dynamic>{
+        'title': text,
+        'years': integer,
+      }, required: <String>[]);
+      for (String place in <String>['body', 'query']) {
+        expect(requests(two, renamed, place: place).breaks, <String>[
+          'POST /a: $place.age was removed',
+        ]);
+      }
       Json strict = object(
         <String, dynamic>{'title': text},
         more: <String, dynamic>{'additionalProperties': false},
       );
-      expect(requests(two, strict).breaks, <String>[
-        'POST /a: body.age is not accepted now',
-      ]);
+      expect(
+        requests(two, strict).breaks,
+        contains('POST /a: body.age was removed'),
+      );
+      // the app does not tell which fields it reads
+      for (Json? now in <Json?>[
+        null,
+        const <String, dynamic>{},
+        const <String, dynamic>{'type': 'object'},
+        object(
+          <String, dynamic>{'title': text},
+          required: <String>[],
+          more: <String, dynamic>{'additionalProperties': true},
+        ),
+      ]) {
+        ContractCompare result = requests(two, now);
+        expect(result.breaks, isEmpty, reason: '$now');
+        expect(result.notes, hasLength(1), reason: '$now');
+      }
     });
 
     test('another type', () {
@@ -427,7 +499,7 @@ void main() {
     test('limits and rules', () {
       Json max(int value) => <String, dynamic>{...text, 'maxLength': value};
       expect(requests(max(9), max(5)).breaks, <String>[
-        'POST /a: body has a new limit: maxLength 5, before 9',
+        'POST /a: body has a new limit: maxLength 5, before maxLength 9',
       ]);
       expect(requests(text, max(5)).breaks, hasLength(1));
       expectSafe(requests(max(5), max(9)));
@@ -440,6 +512,51 @@ void main() {
           <String, dynamic>{...integer, 'exclusiveMinimum': 0},
         ),
       );
+      Json limit(Json type, String key, num value) {
+        return <String, dynamic>{...type, key: value};
+      }
+
+      expect(
+        requests(
+          limit(integer, 'minimum', 1),
+          limit(integer, 'exclusiveMinimum', 100),
+        ).breaks,
+        <String>[
+          'POST /a: body has a new limit: exclusiveMinimum 100, '
+              'before minimum 1',
+        ],
+      );
+      expect(
+        requests(
+          limit(number, 'maximum', 5),
+          limit(number, 'exclusiveMaximum', 5),
+        ).breaks,
+        hasLength(1),
+      );
+      expectSafe(
+        requests(
+          limit(number, 'exclusiveMaximum', 5),
+          limit(number, 'maximum', 5),
+        ),
+      );
+      Json not = <String, dynamic>{
+        ...text,
+        'not': <String, dynamic>{
+          'enum': <String>['root'],
+        },
+      };
+      Json unique = <String, dynamic>{...list(text), 'uniqueItems': true};
+      Json file = <String, dynamic>{'type': 'string', 'format': 'binary'};
+      Json image = <String, dynamic>{...file, 'contentMediaType': 'image/*'};
+      for ((Json, Json) pair in <(Json, Json)>[
+        (text, not),
+        (list(text), unique),
+        (file, image),
+      ]) {
+        expect(requests(pair.$1, pair.$2).breaks, hasLength(1));
+        expectSafe(requests(pair.$2, pair.$1));
+        expectSafe(requests(pair.$2, pair.$2));
+      }
       Json rule(String value) => <String, dynamic>{...text, 'format': value};
       expect(requests(text, rule('email')).breaks, <String>[
         'POST /a: body has a new rule: format email',
@@ -460,8 +577,8 @@ void main() {
         expect(result.breaks, isEmpty);
         expect(result.notes.single, contains('Required now: title'));
       }
-      expectSafe(requests(one, null));
-      expectSafe(requests(one, const <String, dynamic>{}));
+      // one value with no shape takes each value
+      expectSafe(requests(text, const <String, dynamic>{}));
     });
 
     test('the fields move from the query to the body', () {
@@ -649,6 +766,64 @@ void main() {
       write('a.json', jsonEncode(file(text)));
       expect(await run(null), isEmpty);
       expect(exitCode, 1);
+    });
+
+    test('generated files of old code: an error, whatever their age', () async {
+      write('a.json', jsonEncode(file(text)));
+      write('pubspec.yaml', '''
+name: blog
+environment: {sdk: ^3.13.0}
+dev_dependencies:
+  build_runner: {path: fake}
+''');
+      // like the real one: `--only-check` fails when a file is not right
+      write('fake/pubspec.yaml', '''
+name: build_runner
+environment: {sdk: ^3.13.0}
+''');
+      write('fake/bin/build_runner.dart', '''
+import 'dart:io';
+void main(List<String> args) {
+  bool right = args.join(' ') == 'build --only-check';
+  exit(right && !File('old').existsSync() ? 0 : 1);
+}
+''');
+      write('old', '');
+      expect(await run(loaded(text)), isEmpty);
+      expect(err.toString(), contains('dox build_runner:build'));
+      expect(exitCode, 1);
+      exitCode = 0;
+      File('old').deleteSync();
+      expect(await run(loaded(text)), contains('No breaks'));
+      expect(exitCode, 0);
+    });
+
+    test('a file from before the build has no shapes: an error', () async {
+      Json blind = file(text);
+      (blind['routes'] as List<Json>).single.remove('response');
+      write('a.json', jsonEncode(blind));
+      expect(await run(loaded(text)), isEmpty);
+      expect(err.toString(), contains('write the file again'));
+      expect(exitCode, 1);
+      exitCode = 0;
+      // an app that has no shapes
+      expect(await run(loaded()), contains('No breaks'));
+      // only a new route has one
+      (blind['routes'] as List<Json>).single['path'] = '/b';
+      write('a.json', jsonEncode(blind));
+      expect(
+        await run(loaded(text)),
+        contains('GET /b: the route was removed'),
+      );
+    });
+
+    test('something is not compared: the last line says so', () async {
+      write('a.json', jsonEncode(file(text)));
+      String out = await run(loaded());
+      expect(out, contains('Not compared'));
+      expect(out, contains('No breaks found in the parts that were compared.'));
+      expect(out, isNot(contains('the app still does')));
+      expect(exitCode, 0);
     });
 
     test('no build: an error, because there are no shapes', () async {

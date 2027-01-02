@@ -90,9 +90,10 @@ class ContractCompare {
     Object? to = now['request_in'];
     if (from != null && to != null && from != to) {
       breaks.add('$name: the fields moved from the $from to the $to');
-    } else if (to != null) {
-      _shape(name, answer: false, text: to == 'query')
-        ..compare(old['request'], now['request'], '$to')
+    } else {
+      String place = '${to ?? from}';
+      _shape(name, answer: false, text: place == 'query')
+        ..compare(old['request'], now['request'], place)
         ..addTo(breaks, notes);
     }
     _shape(name, answer: true)

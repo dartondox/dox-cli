@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../utils/run_script.dart';
 import 'contract_compare.dart';
 import 'describe.dart';
+import 'server_serve.dart';
 
 /// `dox describe:check <file>`: compares the routes of the app with a file
 /// that `dox describe routes` wrote before. A change that breaks a client
@@ -29,6 +31,12 @@ class DescribeCheck {
   Future<void> _run(String path) async {
     Map<String, dynamic>? before = _read(path);
     if (before == null) return;
+    if (!await _isBuilt()) {
+      return _fail(
+        'The generated files are not the ones of your code. '
+        'Run `dox build_runner:build`, then this command again.',
+      );
+    }
     Map<String, dynamic>? after = await _describe.readRoutes('describe:check');
     if (after == null) return;
     // a check with no shapes finds nothing, and CI must not pass with it
@@ -40,8 +48,32 @@ class DescribeCheck {
         'Run `dox build_runner:build`, then this command again.',
       );
     }
+    if (!_hasShape(before) && _hasShape(after, _names(before))) {
+      return _fail(
+        '$path has no shapes, but the app has them. Run '
+        '`dox build_runner:build`, then write the file again: '
+        'dox describe routes --pretty > $path',
+      );
+    }
     ContractCompare compare = ContractCompare(before, after)..run();
     _print(path, compare);
+  }
+
+  /// True when the generated files are what a build makes now, or when the
+  /// app has no build_runner. build_runner compares the contents and writes
+  /// no generated file. File times can not tell it: in a new clone all
+  /// files have the same age, and a build with no change writes nothing.
+  Future<bool> _isBuilt() async {
+    File pubspec = File('pubspec.yaml');
+    if (!pubspec.existsSync() ||
+        !pubspec.readAsStringSync().contains('build_runner')) {
+      return true;
+    }
+    ProcessResult result = await Process.run(dartExecutable(), <String>[
+      ...buildRunnerBuildArgs,
+      '--only-check',
+    ]);
+    return result.exitCode == 0;
   }
 
   /// The JSON in the file [path], or null after an error.
@@ -92,9 +124,21 @@ class DescribeCheck {
     return true;
   }
 
-  bool _hasShape(Map<String, dynamic> json) {
+  /// The routes of [json], like `GET /users`.
+  Set<String> _names(Map<String, dynamic> json) {
+    return <String>{
+      for (Object? route in json['routes'] as List<dynamic>)
+        if (route is Map) '${route['method']} ${route['path']}',
+    };
+  }
+
+  /// True when a route tells its request or its answer. With [names], only
+  /// these routes count.
+  bool _hasShape(Map<String, dynamic> json, [Set<String>? names]) {
     for (Object? route in json['routes'] as List<dynamic>) {
       if (route is Map &&
+          (names == null ||
+              names.contains('${route['method']} ${route['path']}')) &&
           (route['request'] != null || route['response'] != null)) {
         return true;
       }
@@ -111,7 +155,11 @@ class DescribeCheck {
       print('');
     }
     if (compare.breaks.isEmpty) {
-      print('No breaks: the app still does what $path says.');
+      print(
+        compare.notes.isEmpty
+            ? 'No breaks: the app still does what $path says.'
+            : 'No breaks found in the parts that were compared.',
+      );
       return;
     }
     print('These changes break clients of the API in $path:');
