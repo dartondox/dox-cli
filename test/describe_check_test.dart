@@ -404,6 +404,30 @@ void main() {
       );
     });
 
+    test('a new type in one of more shapes', () {
+      Json any(List<Json> options) => <String, dynamic>{'anyOf': options};
+      Json ok = object(<String, dynamic>{'ok': text});
+      Json email(Json type) {
+        return object(<String, dynamic>{'ok': text, 'email': type});
+      }
+
+      // it still fits the old shape with only `ok`
+      expect(
+        answers(
+          any(<Json>[ok, email(text)]),
+          any(<Json>[ok, email(integer)]),
+        ).breaks,
+        <String>['GET /a: answer.email changed from string to integer'],
+      );
+      // the old client knows both types
+      expectSafe(
+        answers(
+          any(<Json>[ok, email(text), email(integer)]),
+          any(<Json>[ok, email(integer), email(text)]),
+        ),
+      );
+    });
+
     test('shapes in shapes that hold themselves end', () {
       Json node(String field) => <String, dynamic>{
         'Node': <String, dynamic>{

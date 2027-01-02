@@ -102,7 +102,10 @@ class ShapeCompare {
         oneOfMany: sent.length > 1,
       );
     }
-    if (answer && read.length > 1) _goneFields(read, sent, at);
+    if (answer && read.length > 1) {
+      _goneFields(read, sent, at);
+      _fieldTypes(read, sent, at);
+    }
   }
 
   /// Finds fields that only some of the [old] shapes had, and no shape of
@@ -126,6 +129,32 @@ class ShapeCompare {
         _note(place, 'no shape that the app tells has the field now');
       }
     }
+  }
+
+  /// Compares each field with all the types that it had before. A new
+  /// `{ok, email: integer}` fits the old `{ok}`, but each old shape with an
+  /// `email` had a string.
+  void _fieldTypes(List<_Shape> old, List<_Shape> now, String at) {
+    // the limit also ends a schema that holds itself
+    if (_tries > 2) return;
+    _tries++;
+    for (String key in <String>{for (_Shape one in old) ...one.fields.keys}) {
+      List<Object?> after = _typesOf(key, now);
+      if (after.isEmpty || _hasBreak('$at.$key')) continue;
+      compare(
+        <String, dynamic>{'anyOf': _typesOf(key, old)},
+        <String, dynamic>{'anyOf': after},
+        '$at.$key',
+      );
+    }
+    _tries--;
+  }
+
+  List<Object?> _typesOf(String key, List<_Shape> shapes) {
+    return <Object?>[
+      for (_Shape shape in shapes)
+        if (shape.fields.containsKey(key)) shape.fields[key],
+    ];
   }
 
   bool _hasBreak(String at) {
