@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../utils/build_hint.dart';
 import '../utils/run_script.dart';
 import 'contract_compare.dart';
 import 'describe.dart';
@@ -33,7 +34,7 @@ class DescribeCheck {
     if (before == null) return;
     if (!await _isBuilt()) {
       return _fail(
-        'The generated files are not the ones of your code. '
+        'The build check failed, see above. '
         'Run `dox build_runner:build`, then this command again.',
       );
     }
@@ -69,11 +70,18 @@ class DescribeCheck {
         !pubspec.readAsStringSync().contains('build_runner')) {
       return true;
     }
+    // a second build_runner stops the watch of `dox serve`, and the watch
+    // keeps the files new
+    if (isBuildRunnerRunning()) return true;
+    _err.writeln('Checking the generated files...');
     ProcessResult result = await Process.run(dartExecutable(), <String>[
       ...buildRunnerBuildArgs,
       '--only-check',
     ]);
-    return result.exitCode == 0;
+    if (result.exitCode == 0) return true;
+    _err.write(result.stdout);
+    _err.write(result.stderr);
+    return false;
   }
 
   /// The JSON in the file [path], or null after an error.

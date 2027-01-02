@@ -102,6 +102,37 @@ class ShapeCompare {
         oneOfMany: sent.length > 1,
       );
     }
+    if (answer && read.length > 1) _goneFields(read, sent, at);
+  }
+
+  /// Finds fields that only some of the [old] shapes had, and no shape of
+  /// [now] has. `{ok, mail}` fits the old `{ok}`, but the `email` of the old
+  /// `{ok, email}` is gone.
+  void _goneFields(List<_Shape> old, List<_Shape> now, String at) {
+    Set<String> gone = <String>{for (_Shape shape in old) ...shape.fields.keys};
+    // with fewer shapes, the case of the fields can be gone too
+    bool clear = now.length >= old.length;
+    for (_Shape shape in now) {
+      gone.removeAll(shape.fields.keys);
+      if (shape.kind != 'object') continue;
+      if (shape.isOpen || shape.fields.isEmpty) clear = false;
+    }
+    for (String key in gone) {
+      String place = '$at.$key';
+      if (_hasBreak(place)) continue;
+      if (clear) {
+        _break(place, 'was removed');
+      } else {
+        _note(place, 'no shape that the app tells has the field now');
+      }
+    }
+  }
+
+  bool _hasBreak(String at) {
+    for (String line in _breaks) {
+      if (line.startsWith('$route: $at ')) return true;
+    }
+    return false;
   }
 
   /// Compares [sent] with each shape of [found]. It is a break only when

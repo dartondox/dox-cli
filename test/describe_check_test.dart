@@ -335,7 +335,10 @@ void main() {
       Json any(List<Json> options) => <String, dynamic>{'anyOf': options};
       Json error = object(<String, dynamic>{'error': text});
       expectSafe(answers(any(<Json>[user, error]), any(<Json>[error, user])));
-      expectSafe(answers(any(<Json>[user, error]), user));
+      // a shape is gone: maybe with its case, maybe the fields have a new name
+      ContractCompare less = answers(any(<Json>[user, error]), user);
+      expect(less.breaks, isEmpty);
+      expect(less.notes.single, contains('error'));
       expect(answers(user, any(<Json>[user, error])).breaks, <String>[
         'GET /a: answer.id can be missing now',
         'GET /a: answer.name can be missing now',
@@ -370,6 +373,35 @@ void main() {
       result = answers(any(<Json>[error, user]), any(<Json>[error, open]));
       expect(result.breaks, isEmpty);
       expect(result.notes, isNotEmpty);
+    });
+
+    test('a rename, when the new shape also fits a smaller old one', () {
+      Json any(List<Json> options) => <String, dynamic>{'anyOf': options};
+      Json ok = object(<String, dynamic>{'ok': text});
+      Json empty = object(<String, dynamic>{});
+      Json email(String key, String field) {
+        return object(<String, dynamic>{key: text, field: text});
+      }
+
+      ContractCompare result = answers(
+        any(<Json>[ok, email('ok', 'email')]),
+        any(<Json>[ok, email('ok', 'emailAddress')]),
+      );
+      expect(result.breaks, <String>['GET /a: answer.email was removed']);
+      expect(result.notes, isEmpty);
+      // an object with no known fields can have each field
+      result = answers(
+        any(<Json>[empty, email('id', 'email')]),
+        any(<Json>[empty, email('id', 'emailAddress')]),
+      );
+      expect(result.breaks, isEmpty);
+      expect(result.notes.single, contains('email'));
+      expectSafe(
+        answers(
+          any(<Json>[ok, email('ok', 'email')]),
+          any(<Json>[email('ok', 'email'), ok, email('ok', 'x')]),
+        ),
+      );
     });
 
     test('shapes in shapes that hold themselves end', () {
@@ -784,17 +816,46 @@ environment: {sdk: ^3.13.0}
       write('fake/bin/build_runner.dart', '''
 import 'dart:io';
 void main(List<String> args) {
+  print('E the real error');
   bool right = args.join(' ') == 'build --only-check';
   exit(right && !File('old').existsSync() ? 0 : 1);
 }
 ''');
       write('old', '');
       expect(await run(loaded(text)), isEmpty);
-      expect(err.toString(), contains('dox build_runner:build'));
+      expect(err.toString(), contains('Checking the generated files...'));
+      expect(err.toString(), contains('E the real error'));
+      expect(err.toString(), contains('The build check failed, see above.'));
       expect(exitCode, 1);
       exitCode = 0;
+      // a watch runs: a check stops it, and it keeps the files new
+      File lock = File('.dart_tool/build/lock/build_runner.lock')
+        ..createSync(recursive: true);
+      write('hold.dart', '''
+import 'dart:io';
+void main(List<String> args) {
+  File(args[0]).openSync(mode: FileMode.append).lockSync(FileLock.exclusive);
+  print('locked');
+  stdin.readLineSync();
+}
+''');
+      Process holder = await Process.start(
+        Platform.resolvedExecutable,
+        <String>['hold.dart', lock.path],
+      );
+      try {
+        await holder.stdout.first;
+        err.clear();
+        expect(await run(loaded(text)), contains('No breaks'));
+        expect(err.toString(), isEmpty);
+      } finally {
+        holder.kill();
+        await holder.exitCode;
+      }
       File('old').deleteSync();
+      err.clear();
       expect(await run(loaded(text)), contains('No breaks'));
+      expect(err.toString(), isNot(contains('E the real error')));
       expect(exitCode, 0);
     });
 
