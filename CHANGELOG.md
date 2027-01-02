@@ -1,3 +1,7 @@
+## Unreleased
+
+- New: `dox describe:check <file>` finds changes that break the clients of your API. First run `dox build_runner:build`. Then save the output of `dox describe routes --pretty` in a file and commit it. In your CI, run the build and then this command. It compares the app with the file and shows each break on one line. The exit code is 1 if there is a break, for example a removed route, a removed response field, a removed request field or a new required request field. New routes and new optional fields are safe.
+
 ## 3.3.0
 
 - Fix: `dox update` and `dox create` of a stable CLI could pick a prerelease. Now only a prerelease CLI picks one.

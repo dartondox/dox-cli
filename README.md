@@ -54,6 +54,7 @@ dox s                        # dev server, hot reloads or restarts when a file c
 | `dox make:feature <spec.yaml> [--dry-run]` | write a full feature from a spec file, see [Make a feature](#make-a-feature) |
 | `dox project:upgrade [--dry-run]` | move your app to a new version of Dox, see [Upgrade your app](#upgrade-your-app) |
 | `dox describe [part] [--model=<name>] [--pretty]` | print the routes, models, packages and migrations of the app as JSON, for AI agents |
+| `dox describe:check <file>` | compare the routes with a file that `dox describe routes --pretty` wrote before. Exit code 1 when a change breaks a client, for example a removed route, response field or request field. For your CI. Run `dox build_runner:build` first |
 | `dox route:list [--json]` | list every route of the app, without starting the server |
 
 Run `dox help` for all commands.
