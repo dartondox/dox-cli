@@ -14,6 +14,7 @@ import 'package:dox/src/tools/create_factory.dart';
 import 'package:dox/src/tools/create_seeder.dart';
 import 'package:dox/src/tools/create_serializer.dart';
 import 'package:dox/src/tools/describe.dart';
+import 'package:dox/src/tools/describe_check.dart';
 import 'package:dox/src/tools/env_tools.dart';
 import 'package:dox/src/feature/feature_generator.dart';
 import 'package:dox/src/tools/generate_key.dart';
@@ -484,6 +485,20 @@ class CommandRegistry {
       category: CommandCategory.development,
       function: (args) async {
         await Describe().run(args);
+      },
+    ),
+
+    CommandDefinition(
+      command: 'describe:check',
+      helpInfo: 'describe:check <file>',
+      description:
+          'Compare the routes with a file from `dox describe routes`. '
+          'Exit code 1 when a change breaks a client',
+      category: CommandCategory.development,
+      minArgs: 1,
+      maxArgs: 1,
+      function: (args) async {
+        await DescribeCheck().run(args);
       },
     ),
 

@@ -91,7 +91,11 @@ class Describe {
       },
     };
     if (part == null || part == 'packages') json['packages'] = _packages();
-    if (part == null || part == 'routes') await _addRoutes(json);
+    if (part == null || part == 'routes') {
+      json.addAll(
+        await readRoutes('describe') ?? <String, dynamic>{'routes': null},
+      );
+    }
     if (part == null || part == 'models') {
       if (_modelsAreMissing()) {
         _fail(
@@ -183,13 +187,12 @@ class Describe {
     return a.path.compareTo(b.path);
   }
 
-  /// Adds `routes` and `schemas` to [json].
-  Future<void> _addRoutes(Map<String, dynamic> json) async {
-    LoadedRoutes? loaded = await _routes.load('describe', docs: true);
-    if (loaded == null) {
-      json['routes'] = null;
-      return;
-    }
+  /// The `routes` and the `schemas` of the app, or null when they do not
+  /// load. Then the reason is on stderr, for [command], and the exit code
+  /// is 1.
+  Future<Map<String, dynamic>?> readRoutes(String command) async {
+    LoadedRoutes? loaded = await _routes.load(command, docs: true);
+    if (loaded == null) return null;
     Map<String, String> files = _classFiles();
     List<Map<String, dynamic>> routes = <Map<String, dynamic>>[];
     for (RouteRow row in loaded.rows) {
@@ -206,7 +209,7 @@ class Describe {
       'routes': routes,
       'schemas': loaded.schemas,
     }).replaceAll(r'"$ref":"#/components/schemas/', r'"$ref":"#/schemas/');
-    json.addAll(jsonDecode(text) as Map<String, dynamic>);
+    return jsonDecode(text) as Map<String, dynamic>;
   }
 
   /// `UserController.index`. A route like `users.index` only knows `index`,
